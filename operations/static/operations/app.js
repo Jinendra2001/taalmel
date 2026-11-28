@@ -8,6 +8,7 @@ const taskSelect = byId("voice-task");
 const language = byId("voice-language");
 const voicePanel = byId("voice-panel");
 const playback = byId("playback");
+const draftPlayback = byId("draft-playback");
 const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
 
 const names = {
@@ -40,6 +41,7 @@ const actionState = {
 };
 let noticeTimer;
 let dialogSubmit;
+let activeVoiceProposal;
 let updating = false;
 let recordingContext;
 let replaying = false;
@@ -493,7 +495,7 @@ function describeDraft(proposal) {
     const action = intentLabels[proposal.intent ?? proposal.action] ?? "Review change";
     const lines = [action + (task ? ` for ${task.title}` : "")];
     if (proposal.eta) lines.push(`Estimated finish ${proposal.eta} IST`);
-    if (proposal.progress != null) lines.push(`Progress ${proposal.progress} percent`);
+    if (proposal.progress != null && proposal.progress !== "") lines.push(`Progress ${proposal.progress} percent`);
     if (proposal.assignee) {
         const member = list(actionState.snapshot?.members).find(person => person.username === proposal.assignee);
         lines.push(`Assign to ${member?.name || proposal.assignee}`);
@@ -519,6 +521,7 @@ function memberField(task, current = "") {
 }
 
 function openDialog({ heading, description = "", fields = "", label = "Confirm", submit }) {
+    activeVoiceProposal = null;
     byId("dialog-heading").textContent = heading;
     byId("dialog-description").textContent = description;
     byId("dialog-description").hidden = !description;
@@ -565,16 +568,16 @@ function proposalReview(response) {
         submit: async values => {
             const result = await api("/api/confirm/", { ...values, proposal_id: proposalId });
             applyResponse(result);
-            showResult(result.answer ?? result.message ?? "Update saved", true);
+            showResult(result.answer ?? result.message ?? "Update saved", true, result.language);
             voiceStatus("Update saved.");
         },
     });
-    byId("dialog-fields").dataset.readback = describeDraft(proposal);
+    activeVoiceProposal = proposal;
 }
 
-function showResult(message, speak = false) {
+function showResult(message, speak = false, locale = language.value) {
     actionState.response = message;
-    actionState.responseLanguage = language.value;
+    actionState.responseLanguage = locale;
     const element = byId("voice-result");
     element.innerHTML = `<p>${esc(message)}</p>${speak ? '<button class="action-link" type="button" data-action="read-reply">Read aloud</button>' : ""}`;
     element.hidden = false;
@@ -586,14 +589,14 @@ function receiveUpdate(result) {
         proposalReview(result);
         voiceStatus("Review the draft before saving.");
     } else if (result.clarification) {
-        showResult(result.clarification, true);
+        showResult(result.clarification, true, result.language);
         voiceStatus("The update needs clarification.");
     } else if (result.answer) {
         if (result.preview) {
             actionState.scenario = result.preview;
             render(actionState.snapshot);
         }
-        showResult(result.answer, true);
+        showResult(result.answer, true, result.language);
         voiceStatus("Answer ready.");
     }
 }
@@ -630,7 +633,7 @@ const recorder = new BrowserRecorder({
     },
 });
 
-function browserReadback(message, locale, version) {
+function browserReadback(message, locale, version, status) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
     const letters = message.match(/\p{Letter}/gu) ?? [];
     const source = letters.some(letter => /\p{Script=Devanagari}/u.test(letter)) ? "hi"
@@ -648,11 +651,11 @@ function browserReadback(message, locale, version) {
         utterance.voice = voice;
         utterance.addEventListener("error", () => {
             if (version === actionState.playbackVersion) {
-                voiceStatus("Playback was unavailable. The text is still visible.", true);
+                status("Playback was unavailable. The text is still visible.", true);
             }
         });
         speechSynthesis.speak(utterance);
-        voiceStatus("Reading with a voice on this device.");
+        status("Reading with a voice on this device.");
         return true;
     } catch {
         return false;
@@ -661,20 +664,31 @@ function browserReadback(message, locale, version) {
 
 function haltPlayback() {
     actionState.playbackVersion += 1;
-    playback.pause();
+    for (const player of [playback, draftPlayback]) {
+        player.pause();
+        player.removeAttribute("src");
+        player.hidden = true;
+    }
     if (actionState.audioUrl) URL.revokeObjectURL(actionState.audioUrl);
     actionState.audioUrl = null;
-    playback.removeAttribute("src");
-    playback.hidden = true;
+    byId("draft-playback-status").hidden = true;
     window.speechSynthesis?.cancel();
 }
 
-async function speak(message, locale = language.value) {
+function draftPlaybackStatus(message, error = false) {
+    const element = byId("draft-playback-status");
+    element.textContent = message;
+    element.classList.toggle("error", error);
+    element.hidden = false;
+}
+
+async function speak(message, locale = language.value, player = playback) {
     if (!message) return;
     haltPlayback();
     const version = actionState.playbackVersion;
+    const status = player === draftPlayback ? draftPlaybackStatus : voiceStatus;
     if (actionState.snapshot?.speech?.tts === "none") {
-        if (!browserReadback(message, locale, version)) voiceStatus("Spoken playback in this language is unavailable. You can read the reply on screen.", true);
+        if (!browserReadback(message, locale, version, status)) status("Spoken playback in this language is unavailable. You can read the text on screen.", true);
         return;
     }
     try {
@@ -682,16 +696,14 @@ async function speak(message, locale = language.value) {
         if (version !== actionState.playbackVersion) return;
         if (!(blob instanceof Blob)) throw new Error("No audio was returned.");
         actionState.audioUrl = URL.createObjectURL(blob);
-        playback.src = actionState.audioUrl;
-        playback.hidden = false;
-        await playback.play().catch(() => {
-            if (version !== actionState.playbackVersion) return;
-            if (dialog.open) notice("Audio is ready in the Voice desk. Press play after closing the review.");
-            else voiceStatus("Press play on the audio controls below.");
+        player.src = actionState.audioUrl;
+        player.hidden = false;
+        await player.play().catch(() => {
+            if (version === actionState.playbackVersion) status("Press Play on the audio controls.");
         });
     } catch {
         if (version !== actionState.playbackVersion) return;
-        if (!browserReadback(message, locale, version)) voiceStatus("Spoken playback in this language is unavailable. You can read the reply on screen.", true);
+        if (!browserReadback(message, locale, version, status)) status("Spoken playback in this language is unavailable. You can read the text on screen.", true);
     }
 }
 
@@ -867,7 +879,11 @@ const actionHandlers = {
     "close-dialog": closeDialog,
     "voice-focus": focusVoice,
     "read-reply": () => speak(actionState.response, actionState.responseLanguage),
-    "read-draft": () => speak(byId("dialog-fields").dataset.readback),
+    "read-draft": () => {
+        if (!activeVoiceProposal) return;
+        const editedFields = Object.fromEntries(new FormData(byId("review-form")));
+        void speak(describeDraft({ ...activeVoiceProposal, ...editedFields }), language.value, draftPlayback);
+    },
     "advance-clock": () => reviewAction("advance_clock", {}, {
         heading: "Advance demo clock",
         description: "Move the event clock forward to test scheduled work and stale reports.",
@@ -1005,6 +1021,8 @@ byId("review-form").addEventListener("submit", async event => {
         submit.disabled = false;
     }
 });
+
+dialog.addEventListener("close", haltPlayback);
 
 byId("record").addEventListener("click", () => {
     if (recorder.state === "recording") recorder.stop();
