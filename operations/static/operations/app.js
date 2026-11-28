@@ -1,0 +1,1058 @@
+import { BrowserRecorder, clipFilename, microphoneAvailability } from "./media.js";
+
+const byId = id => document.getElementById(id);
+const dashboard = byId("dashboard");
+const dialog = byId("review-dialog");
+const textEntry = byId("voice-text");
+const taskSelect = byId("voice-task");
+const language = byId("voice-language");
+const voicePanel = byId("voice-panel");
+const playback = byId("playback");
+const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
+
+const names = {
+    worker: "Crew member", lead: "Team lead", manager: "Event manager",
+    owner: "Business owner", client: "Client",
+};
+const menus = {
+    manager: [["overview", "Overview", "◫"], ["schedule", "Schedule", "≡"], ["requests", "Requests", "✎"], ["resources", "Resources", "▤"], ["activity", "Activity", "·"]],
+    lead: [["overview", "Team board", "◫"], ["activity", "Activity", "·"]],
+    worker: [["overview", "My tasks", "☑"], ["activity", "Activity", "·"]],
+    owner: [["overview", "Event portfolio", "◫"], ["schedule", "Schedule", "≡"], ["resources", "Resources", "▤"]],
+    client: [["overview", "Event update", "◫"], ["requests", "My requests", "✎"]],
+};
+const statusLabels = {
+    DONE: ["Complete", "good"], READY: ["Ready", "good"], IN_PROGRESS: ["In progress", "live"],
+    SCHEDULED: ["Scheduled", ""], WAITING: ["Waiting", "warn"], BLOCKED: ["Blocked", "danger"],
+    AT_RISK: ["At risk", "warn"], ON_TRACK: ["On track", "good"], OVERDUE: ["Overdue", "danger"],
+    UNKNOWN: ["Unverified", ""], RESOLVED: ["Resolved", "good"], OPEN: ["Needs review", "warn"],
+    CHECKED_OUT: ["Checked out", "live"], RETURNED: ["Returned", "good"],
+};
+const intentLabels = {
+    ack: "Acknowledge task", start: "Start task", done: "Complete task", complete: "Complete task",
+    update: "Update task", progress: "Report progress", eta: "Change finish estimate", correct_eta: "Correct estimate",
+    block: "Report blocker", clear_block: "Clear blocker", assign: "Assign task", help: "Request help",
+    client_request: "Send change request", request: "Send change request", what_if: "Preview a schedule change",
+};
+const actionState = {
+    snapshot: null, view: "overview", event: null, signature: "",
+    response: "", responseLanguage: "", scenario: null, audioUrl: null, playbackVersion: 0, submitting: false,
+};
+let noticeTimer;
+let dialogSubmit;
+let updating = false;
+let recordingContext;
+let replaying = false;
+const offlineActions = new Set(["ack", "start", "done", "update", "block", "clear_block"]);
+const queuePrefix = "taalmel-pending:";
+
+function esc(value) {
+    return String(value ?? "").replace(/[&<>"']/g, char => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[char]));
+}
+
+function list(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function chip(status) {
+    const key = String(status ?? "UNKNOWN").toUpperCase();
+    const [label, tone] = statusLabels[key] ?? [key.toLowerCase().replaceAll("_", " "), ""];
+    return `<span class="tone-chip ${tone}">${esc(label)}</span>`;
+}
+
+function button(label, action, id = "", options = {}) {
+    const css = options.primary ? "button-primary" : "button-secondary";
+    const size = options.small === false ? "" : "button-small";
+    return `<button type="button" class="button ${css} ${size}" data-action="${esc(action)}" data-id="${esc(id)}">${esc(label)}</button>`;
+}
+
+function card(title, body, note = "", action = "") {
+    return `<section class="card card-pad"><header class="card-header"><div><h2>${esc(title)}</h2>
+        ${note ? `<p>${esc(note)}</p>` : ""}</div>${action}</header>${body}</section>`;
+}
+
+function empty(text) {
+    return `<p class="empty">${esc(text)}</p>`;
+}
+
+function clock(value) {
+    return value === null || value === undefined || value === "" ? "—" : String(value);
+}
+
+function formatDate(value) {
+    if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value ?? "")) return "";
+    return new Intl.DateTimeFormat("en-IN", {
+        day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata",
+    }).format(new Date(`${value}T12:00:00+05:30`));
+}
+
+function rupees(value) {
+    if (value === null || value === undefined) return "—";
+    return new Intl.NumberFormat("en-IN", {
+        style: "currency", currency: "INR", maximumFractionDigits: 0,
+    }).format(Number(value));
+}
+
+function notice(message, error = false) {
+    clearTimeout(noticeTimer);
+    const element = byId("notice");
+    element.classList.toggle("error", error);
+    element.textContent = message;
+    element.hidden = false;
+    noticeTimer = setTimeout(() => { element.hidden = true; }, 6000);
+}
+
+function availableEventId() {
+    return actionState.event ?? actionState.snapshot?.event?.id;
+}
+
+function requestKey() {
+    return window.crypto?.randomUUID?.()
+        ?? `taalmel-${Date.now()}-${Array.from(window.crypto.getRandomValues(new Uint32Array(2))).join("-")}`;
+}
+
+async function api(path, data, { media = false } = {}) {
+    const headers = {};
+    let body;
+    if (data instanceof FormData) {
+        body = data;
+        if (availableEventId() && !body.has("event_id")) body.append("event_id", availableEventId());
+    } else if (data) {
+        body = JSON.stringify({ ...(availableEventId() ? { event_id: availableEventId() } : {}), ...data });
+        headers["Content-Type"] = "application/json";
+    }
+    if (data) headers["X-CSRFToken"] = csrf;
+    const result = await fetch(path, {
+        method: data ? "POST" : "GET", body, headers, credentials: "same-origin", cache: "no-store",
+    });
+    const contentType = result.headers.get("Content-Type") ?? "";
+    if (result.ok && media && !contentType.includes("application/json") && !contentType.includes("text/html")) return result.blob();
+    const parsed = contentType.includes("application/json") ? await result.json() : {};
+    if (!result.ok || parsed.error || !contentType.includes("application/json")) {
+        const error = new Error(parsed.error ?? parsed.message
+            ?? (result.status === 401 || result.redirected ? "Your session ended. Sign in to continue." : "The service didn’t return an update. Try again."));
+        error.status = result.status;
+        throw error;
+    }
+    return parsed;
+}
+
+function renderSync(text, tone) {
+    const element = byId("sync-state");
+    element.className = `sync-state ${tone ? `is-${tone}` : ""}`;
+    element.lastElementChild.textContent = text;
+}
+
+async function refresh({ force = false } = {}) {
+    if (updating) return;
+    updating = true;
+    try {
+        const event = actionState.event;
+        const query = event ? `?event_id=${encodeURIComponent(event)}` : "";
+        const response = await api(`/api/snapshot/${query}`);
+        const snapshot = response.snapshot ?? response;
+        if (event !== actionState.event) return;
+        actionState.snapshot = snapshot;
+        const signature = JSON.stringify(snapshot);
+        if (force || signature !== actionState.signature) {
+            actionState.signature = signature;
+            render(snapshot);
+        }
+        renderSync("Live", "live");
+        if (["worker", "lead"].includes(snapshot.role)) await replayPending(snapshot);
+    } catch (error) {
+        renderSync(actionState.snapshot ? "Last confirmed view" : "Connection unavailable", "stale");
+        if (!actionState.snapshot) {
+            byId("page-header").innerHTML = "<div><h1>Workspace unavailable</h1><p>Reconnect to load the event.</p></div>";
+            dashboard.innerHTML = card("Couldn’t load the event", empty(error.message), "", button("Retry", "refresh"));
+        }
+    } finally {
+        updating = false;
+    }
+}
+
+function renderNav(role) {
+    byId("nav").innerHTML = (menus[role] ?? menus.worker).map(([view, text, icon]) =>
+        `<button class="nav-button" type="button" data-view="${view}"${view === actionState.view ? ' aria-current="page"' : ""}>
+        <span class="nav-icon" aria-hidden="true">${icon}</span>${esc(text)}</button>`).join("");
+}
+
+function forecastCard(data) {
+    const forecast = data.forecast ?? list(data.milestones)[0];
+    if (!forecast) return "";
+    const headline = forecast.title ?? "Next milestone";
+    const path = list(forecast.chain);
+    const cause = path.length > 1 ? path.join(" → ") : forecast.reason;
+    const slip = forecast.slip;
+    const slipText = slip == null ? "Unverified" : slip > 0 ? `${slip} min late` : slip < 0 ? `${-slip} min early` : "On baseline";
+    const activePreview = actionState.scenario;
+    const previewAction = activePreview ? button("Apply preview", "apply-preview")
+        : button("What-if preview", "preview");
+    const publicAction = button("Publish client update", "publish");
+    return `<section class="card forecast-card" aria-label="Next milestone forecast">
+        <div><div class="block-label">Next milestone</div><h2>${esc(headline)}</h2>
+            ${cause ? `<p class="forecast-cause">${esc(cause)}</p>` : ""}
+        </div>
+        <div class="forecast-time-wrap">
+            <div class="forecast-time">${esc(clock(forecast.forecast ?? forecast.finish ?? forecast.time))}</div>
+            <div class="forecast-baseline">Baseline ${esc(clock(forecast.baseline))} · ${esc(slipText)}</div>
+        </div>
+        <div class="forecast-actions inline-actions">${chip(forecast.status)}
+            ${data.role === "manager" ? `${previewAction}${publicAction}` : ""}
+        </div>
+    </section>${activePreview ? scenarioCard(activePreview) : ""}`;
+}
+
+function scenarioCard(scenario) {
+    const forecast = scenario.forecast?.forecast ?? scenario.forecast?.finish ?? scenario.forecast
+        ?? scenario.finish ?? scenario.time;
+    return card("Schedule preview", `<div class="list-row"><div class="list-copy"><strong>${esc(scenario.title ?? "Proposed duration")}</strong>
+        <p>Live schedule stays the same until you apply.</p></div><strong>${esc(clock(forecast))} IST</strong></div>`,
+    "", button("Dismiss", "dismiss-preview"));
+}
+
+function metrics(data) {
+    const tasks = list(data.tasks);
+    if (!tasks.length) return "";
+    const counts = data.analytics;
+    const done = counts?.completed ?? tasks.filter(task => task.status === "DONE").length;
+    const total = counts?.total ?? tasks.length;
+    const waiting = counts ? counts.waiting + counts.blocked : tasks.filter(task => ["WAITING", "BLOCKED"].includes(task.status)).length;
+    const progress = Math.round(done / total * 100);
+    return `<div class="metric-row" aria-label="Task counts">
+        <div class="card metric"><span>Completed</span><strong>${done}/${total}</strong>
+            <div class="progress-track" aria-hidden="true"><span style="width:${progress}%"></span></div></div>
+        <div class="card metric"><span>Waiting or blocked</span><strong>${waiting}</strong></div>
+        <div class="card metric"><span>Event clock · IST</span><strong>${esc(clock(data.event.clock))}</strong>
+            ${data.role === "manager" ? '<button class="quiet-button clock-control" type="button" data-action="advance-clock">Advance demo clock</button>' : ""}</div>
+    </div>`;
+}
+
+function minutes(value) {
+    return value == null ? "—" : `${value} min`;
+}
+
+function teamProgress(data) {
+    const analytics = data.analytics;
+    if (!analytics || !list(analytics.by_team).length) return "";
+    const rows = analytics.by_team.map(team => {
+        const completion = team.total ? Math.round(100 * team.completed / team.total) : 0;
+        return `<tr><th scope="row">${esc(team.team)}<span class="team-completion-bar" aria-hidden="true"><span style="width:${completion}%"></span></span></th>
+            <td>${esc(team.completed)}/${esc(team.total)}</td><td>${esc(team.waiting)}</td><td>${esc(team.blocked)}</td>
+            <td>${esc(minutes(team.observed_wait_minutes))}</td><td>${esc(minutes(team.projected_wait_minutes))}</td></tr>`;
+    }).join("");
+    const acknowledgement = analytics.ack_sample_count
+        ? `Median acknowledgement ${minutes(analytics.ack_median_minutes)} across ${analytics.ack_sample_count} recorded replies.`
+        : "Acknowledgement timing appears when replies are confirmed.";
+    const body = `<div class="team-progress-scroll"><table class="team-progress">
+        <thead><tr><th scope="col">Team</th><th scope="col">Complete</th><th scope="col">Waiting</th>
+            <th scope="col">Blocked</th><th scope="col">Wait to date</th><th scope="col">Wait forecast</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+        <p class="metrics-footnote">${esc(acknowledgement)} Wait totals add the minutes across tasks.</p>`;
+    return card("Team progress", body, `As of ${analytics.tracked_as_of || data.event.clock} IST`);
+}
+
+function taskControls(task, role, username) {
+    if (!["worker", "lead", "manager"].includes(role)) return "";
+    const status = String(task.status).toUpperCase();
+    if (status === "DONE") return "";
+    const actions = [button("Report", "voice-focus", task.id)];
+    if (!task.acknowledged_at && task.assignee === username) actions.push(button("Acknowledge", "ack", task.id));
+    if (status === "READY") actions.push(button("Start", "start", task.id, { primary: true }));
+    if (status === "IN_PROGRESS" || status === "READY") actions.push(button("Complete", "done", task.id));
+    if (status === "IN_PROGRESS" && ["worker", "lead"].includes(role)) actions.push(button("Update ETA", "edit-progress", task.id));
+    if (["worker", "lead"].includes(role) && status !== "BLOCKED") actions.push(button("Blocker", "report-blocker", task.id));
+    if (status === "BLOCKED") actions.push(button("Clear blocker", "clear_block", task.id));
+    if (role === "manager" || role === "lead") actions.push(button("Assign", "assign", task.id));
+    return actions.join("");
+}
+
+function taskCard(data) {
+    const title = data.role === "worker" ? "My tasks" : data.role === "lead" ? "Team handoffs" : "Run of show";
+    const subtitle = data.role === "worker" ? "Acknowledge, report progress or ask for help."
+        : data.role === "lead" ? "Confirm progress and clear handoffs." : "A shared view of each task and its dependencies.";
+    const rows = list(data.tasks).map(task => {
+        const waiting = list(task.waiting_on).join(", ");
+        const timing = [
+            task.team, task.assignee_name,
+            task.actual_finish ? `Finished ${task.actual_finish}`
+                : task.forecast_finish ? `Forecast ${task.forecast_finish}` : task.planned_finish ? `Due ${task.planned_finish}` : "",
+            waiting ? `Waiting for ${waiting}` : "",
+        ].filter(Boolean).join(" · ");
+        const complete = String(task.status).toUpperCase() === "DONE";
+        return `<div class="task-row${complete ? " is-done" : ""}">
+            <div class="task-heading"><span class="task-check" aria-hidden="true">${complete ? "✓" : ""}</span>
+                <div><strong>${esc(task.title)}</strong><p>${esc(timing)}</p>
+                ${task.blocker ? `<p>${esc(task.blocker)}</p>` : ""}</div>
+            </div><div class="task-ops">${chip(task.status)}${taskControls(task, data.role, data.user?.username)}</div>
+        </div>`;
+    }).join("");
+    return card(title, rows ? `<div class="task-list">${rows}</div>` : empty("No tasks have been assigned here."), subtitle);
+}
+
+function timeline(data) {
+    const entries = list(data.tasks).filter(task => !task.is_milestone || task.forecast_finish).map(task => {
+        const finish = task.actual_finish ?? task.forecast_finish;
+        const warning = ["WAITING", "BLOCKED"].includes(String(task.status).toUpperCase());
+        const note = [task.planned_finish && `Plan ${task.planned_finish}`, ...list(task.waiting_on).map(name => `Waits for ${name}`)].filter(Boolean).join(" · ");
+        return `<li class="timeline-row${warning ? " warn" : ""}"><div class="timeline-line"><strong>${esc(task.title)}</strong>
+            <time>${esc(clock(finish))}</time></div>${note ? `<p>${esc(note)}</p>` : ""}</li>`;
+    }).join("");
+    return card("Timeline", entries ? `<ol class="timeline">${entries}</ol>` : empty("No scheduled tasks yet."), "Forecast or actual finish · IST");
+}
+
+function activityCard(data) {
+    const entries = list(data.audit ?? data.activity).map(item => {
+        const capture = item.capture;
+        return `<div class="list-row"><div class="list-copy"><strong>${esc(item.task ?? (intentLabels[item.action] ?? item.action?.replaceAll("_", " ")))}</strong>
+        <p>${esc([item.actor, item.note].filter(Boolean).join(" · "))}</p>
+        ${capture?.transcript ? `<details class="activity-detail"><summary>Reported update</summary>
+        <p>${esc(capture.transcript)}</p>${capture.english && capture.english !== capture.transcript ? `<p>${esc(capture.english)}</p>` : ""}</details>` : ""}</div>
+        <span class="list-meta">${esc(clock(item.time))}</span></div>`;
+    }).join("");
+    return card("Activity", entries ? `<div class="compact-list">${entries}</div>` : empty("Confirmed updates will appear here."), "Most recent confirmed updates");
+}
+
+function resourceCards(data) {
+    const assets = list(data.assets ?? data.rentals);
+    const rows = assets.map(asset => `<div class="list-row">
+        <div class="list-copy"><strong>${esc(asset.name)}</strong><p>${esc([
+            asset.team, asset.due && `Due ${[formatDate(asset.due_date), asset.due].filter(Boolean).join(", ")}`,
+        ].filter(Boolean).join(" · "))}</p></div>
+        <div class="list-tail">${chip(asset.status)}${["manager", "worker", "lead"].includes(data.role) && asset.status !== "RETURNED" ? button("Mark returned", "return-asset", asset.id) : ""}</div></div>`).join("");
+    const rentals = card("Rentals", rows ? `<div class="compact-list">${rows}</div>` : empty("No rental returns to track."));
+    const budget = data.budget;
+    if (!budget) return rentals;
+    const figures = [["Allocated", budget.approved_total ?? budget.allocated], ["Committed", budget.committed],
+        ["Paid", budget.paid], ["Remaining", budget.remaining]].filter(([, amount]) => amount != null);
+    const costs = figures.map(([label, value]) => `<div><span>${label}</span><strong>${esc(rupees(value))}</strong></div>`).join("");
+    const expenseRows = list(budget.entries).map(entry => `<div class="list-row"><div class="list-copy"><strong>${esc(entry.label)}</strong>
+        ${entry.paid_at ? `<p>Paid ${esc(clock(entry.paid_at))}</p>` : ""}</div>
+        <div class="list-tail"><span class="list-meta">${esc(rupees(entry.amount))}</span>
+        ${data.role === "manager" && !entry.paid_at && "paid_at" in entry ? button("Mark paid", "pay-cost", entry.id) : ""}</div></div>`).join("");
+    const add = data.role === "manager" ? button("Record cost", "add-cost") : "";
+    return `<div class="split-grid">${rentals}${card("Budget", `<div class="cost-row">${costs}</div>
+        ${expenseRows ? `<div class="compact-list">${expenseRows}</div>` : ""}`, "", add)}</div>`;
+}
+
+function requestsCard(data) {
+    const rows = list(data.requests).map(item => {
+        const actions = data.role === "manager" && item.status === "OPEN"
+            ? `<div class="inline-actions">${button("Reply and resolve", "resolve-request", item.id)}</div>` : "";
+        return `<div class="list-row"><div class="list-copy request-copy"><strong>${esc(item.note)}</strong>
+            <p>${esc(item.reply ?? "")}</p>${actions}</div>
+            <div class="list-tail">${chip(item.status)}<span class="list-meta">${esc(clock(item.submitted_at))}</span></div></div>`;
+    }).join("");
+    const title = data.role === "client" ? "My requests" : "Client requests";
+    const action = data.role === "client" ? button("New request", "client-request") : "";
+    return card(title, rows ? `<div class="compact-list">${rows}</div>` : empty("No requests yet."), "", action);
+}
+
+function portfolio(data) {
+    const entries = list(data.events).map(event => `<div class="list-row">
+        <div class="list-copy"><strong>${esc(event.name)}</strong><p>${esc([event.venue, event.manager, event.title].filter(Boolean).join(" · "))}</p></div>
+        <div class="list-tail">${chip(event.status)}<span class="list-meta">${esc(clock(event.forecast))}</span>
+        ${button("Open", "open-event", event.id)}</div></div>`).join("");
+    return card("Event portfolio", entries ? `<div class="compact-list">${entries}</div>` : empty("No events are available."));
+}
+
+function clientRelease(data) {
+    const release = data.client_release;
+    if (!release) return card("Event updates", empty("Your planner hasn’t published an update yet."));
+    return `<section class="card forecast-card" aria-label="Approved milestone">
+        <div><div class="block-label">Latest update from your planner</div><h2>${esc(release.title)}</h2>
+            ${release.note ? `<p class="forecast-cause">${esc(release.note)}</p>` : ""}</div>
+        <div class="forecast-time-wrap"><div class="forecast-time">${esc(clock(release.time))}</div>
+            <p class="forecast-baseline">IST</p></div>
+        <div class="forecast-actions"><span class="block-label">
+            ${release.next_check_in ? `Next check-in ${esc(release.next_check_in)} IST` : `Published ${esc(clock(release.published_at))} IST`}
+        </span></div></section>`;
+}
+
+function dashboardMarkup(data) {
+    if (actionState.view === "activity") return activityCard(data);
+    if (actionState.view === "requests") return requestsCard(data);
+    if (actionState.view === "resources") return resourceCards(data);
+    if (actionState.view === "schedule") return forecastCard(data) + timeline(data) + teamProgress(data) + taskCard(data);
+    if (data.role === "client") return clientRelease(data) + requestsCard(data);
+    if (data.role === "owner") return portfolio(data) + forecastCard(data) + teamProgress(data) + resourceCards(data);
+    if (data.role === "worker" || data.role === "lead") return pendingCard(data) + taskCard(data) + (list(data.assets).length ? resourceCards(data) : "");
+    const lower = `<div class="split-grid">${timeline(data)}${requestsCard(data)}</div>`;
+    const sections = {
+        work: taskCard(data),
+        progress: teamProgress(data),
+        resources: resourceCards(data),
+        coordination: lower,
+    };
+    const preferred = preference(data);
+    const order = [preferred, ...Object.keys(sections).filter(section => section !== preferred)];
+    return forecastCard(data) + metrics(data) + order.map(section => sections[section]).join("");
+}
+
+function preferenceKey(data) {
+    return `taalmel-order:${data.user.username}:${data.event.id}`;
+}
+
+function preference(data) {
+    try {
+        const visible = localStorage.getItem(preferenceKey(data));
+        return ["work", "progress", "resources", "coordination"].includes(visible) ? visible : "work";
+    } catch {
+        return "work";
+    }
+}
+
+function renderVoiceContext(data) {
+    const current = taskSelect.value;
+    const tasks = list(data.tasks);
+    if (![...taskSelect.options].slice(1).every((option, index) => option.value === String(tasks[index]?.id))
+        || taskSelect.options.length !== tasks.length + 1) {
+        taskSelect.innerHTML = '<option value="">Any task</option>' + tasks.map(task =>
+            `<option value="${esc(task.id)}">${esc(task.title)}</option>`).join("");
+        if ([...taskSelect.options].some(option => option.value === current)) taskSelect.value = current;
+    }
+    byId("voice-task-field").hidden = data.role === "client" || !tasks.length;
+    const example = data.role === "worker" ? "Gaadi late hai. Couple shaam 6:10 tak lobby pahunch jayega."
+        : data.role === "client" ? "Stage ka design alag hai."
+            : "Are we on schedule for the entrance?";
+    byId("voice-heading").textContent = data.role === "client" ? "Request a change" : "Voice desk";
+    byId("voice-copy").textContent = data.role === "client" ? "Your planner reviews each request." : "Ask what’s next or report a change.";
+    byId("voice-example").textContent = `Try “${example}”`;
+    byId("voice-example").dataset.example = example;
+    textEntry.placeholder = data.role === "client" ? "What would you like changed?" : "What changed, or what do you need to know?";
+    voicePanel.hidden = false;
+    setRecordControl(recorder.state);
+    if (!actionState.submitting && recorder.state === "idle" && !hasVoiceRecognition()) {
+        voiceStatus("Speech recognition needs a server key. Typed updates are available.", false);
+    }
+}
+
+function render(data) {
+    if (!data.role || !data.event) throw new Error("No event is available for your account.");
+    document.body.className = `app-body role-${data.role}`;
+    const profileName = data.user?.name ?? data.user?.username ?? names[data.role];
+    byId("profile-name").textContent = profileName;
+    byId("profile-role").textContent = names[data.role] ?? data.role;
+    byId("profile-avatar").textContent = profileName.split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase();
+    renderNav(data.role);
+    const viewName = (menus[data.role] ?? menus.worker).find(item => item[0] === actionState.view)?.[1] ?? "Overview";
+    byId("breadcrumb").innerHTML = `${esc(data.event.name)} <span aria-hidden="true">/</span> <strong>${esc(viewName)}</strong>`;
+    const heading = actionState.view === "overview"
+        ? data.role === "worker" ? "My work" : data.role === "lead" ? "Team board"
+            : data.role === "owner" ? "Event portfolio" : data.event.name
+        : viewName;
+    const meta = [data.event.venue, formatDate(data.event.date)].filter(Boolean).join(" · ");
+    byId("page-header").innerHTML = `<div><h1>${esc(heading)}</h1>${meta ? `<p>${esc(meta)}</p>` : ""}</div>
+        ${data.role === "manager" ? `<div class="inline-actions">
+            ${actionState.view === "overview" ? button("Arrange overview", "arrange") : ""}
+            ${button("Ask or report", "voice-focus", "", { primary: true, small: false })}</div>` : ""}`;
+    dashboard.innerHTML = dashboardMarkup(data);
+    renderVoiceContext(data);
+    document.title = `${heading} · Taalmel`;
+}
+
+function voiceStatus(message, error = false) {
+    byId("voice-status").textContent = message;
+    byId("voice-status").classList.toggle("error", error);
+}
+
+function hasVoiceRecognition() {
+    return actionState.snapshot?.speech?.stt !== "none";
+}
+
+function setRecordControl(state) {
+    const element = byId("record");
+    const recording = state === "recording";
+    element.setAttribute("aria-pressed", String(recording));
+    element.disabled = actionState.submitting || state === "starting" || state === "stopping" || !hasVoiceRecognition();
+    byId("record-label").textContent = recording ? "Stop and review" : state === "starting" ? "Opening mic…" : "Start recording";
+    byId("cancel-recording").hidden = state !== "recording" && state !== "starting";
+    if (state === "starting") voiceStatus("Allow microphone access in your browser.");
+    if (state === "recording") voiceStatus("Recording · up to 20 seconds");
+    if (state === "stopping") voiceStatus("Finishing your clip…");
+}
+
+function currentVoiceContext() {
+    return { event_id: availableEventId(), task_id: taskSelect.value || null, language: language.value };
+}
+
+function applyResponse(response) {
+    if (response.snapshot) {
+        const snapshot = { ...response.snapshot, speech: response.snapshot.speech ?? actionState.snapshot?.speech };
+        actionState.snapshot = snapshot;
+        actionState.signature = JSON.stringify(snapshot);
+        render(snapshot);
+    }
+    if (response.message) notice(response.message);
+}
+
+function describeDraft(proposal) {
+    const task = list(actionState.snapshot?.tasks).find(item => item.id === Number(proposal.task_id));
+    const action = intentLabels[proposal.intent ?? proposal.action] ?? "Review change";
+    const lines = [action + (task ? ` for ${task.title}` : "")];
+    if (proposal.eta) lines.push(`Estimated finish ${proposal.eta} IST`);
+    if (proposal.progress != null) lines.push(`Progress ${proposal.progress} percent`);
+    if (proposal.assignee) {
+        const member = list(actionState.snapshot?.members).find(person => person.username === proposal.assignee);
+        lines.push(`Assign to ${member?.name || proposal.assignee}`);
+    }
+    if (proposal.note) lines.push(proposal.note);
+    return lines.join(". ") + ".";
+}
+
+function textField(label, name, value, options = {}) {
+    if (options.multiline) {
+        return `<label class="field"><span>${esc(label)}</span><textarea name="${esc(name)}" rows="3" maxlength="${options.max ?? 240}"${options.required ? " required" : ""}>${esc(value)}</textarea></label>`;
+    }
+    return `<label class="field"><span>${esc(label)}</span><input name="${esc(name)}" type="${esc(options.type ?? "text")}"
+        value="${esc(value)}"${options.required ? " required" : ""}${options.min != null ? ` min="${options.min}"` : ""}
+        ${options.max != null && options.type === "number" ? ` max="${options.max}"` : ` maxlength="${options.max ?? 240}"`}></label>`;
+}
+
+function memberField(task, current = "") {
+    const members = list(actionState.snapshot?.members).filter(person => !task?.team || person.team === task.team);
+    const options = members.map(person =>
+        `<option value="${esc(person.username)}"${person.username === current ? " selected" : ""}>${esc(person.name || person.username)}</option>`).join("");
+    return `<label class="field"><span>Assignee</span><select name="assignee" required><option value="">Choose a team member</option>${options}</select></label>`;
+}
+
+function openDialog({ heading, description = "", fields = "", label = "Confirm", submit }) {
+    byId("dialog-heading").textContent = heading;
+    byId("dialog-description").textContent = description;
+    byId("dialog-description").hidden = !description;
+    byId("dialog-fields").innerHTML = fields;
+    byId("dialog-error").hidden = true;
+    byId("dialog-submit").textContent = label;
+    byId("dialog-submit").disabled = false;
+    dialogSubmit = submit;
+    if (dialog.open) return;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+}
+
+function closeDialog() {
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+}
+
+function proposalReview(response) {
+    const proposal = response.proposal;
+    const task = list(actionState.snapshot?.tasks).find(item => item.id === Number(proposal.task_id));
+    const proposalId = response.proposal_id ?? proposal.id;
+    const intent = proposal.intent ?? proposal.action;
+    const fields = [];
+    if (response.transcript) {
+        fields.push(`<p class="section-note"><strong>Heard</strong> “${esc(response.transcript)}”</p>`);
+    }
+    if (proposal.eta || ["eta", "correct_eta"].includes(intent)) {
+        fields.push(textField("Expected finish (IST)", "eta", proposal.eta || "", { type: "time", required: true }));
+    }
+    if (intent === "progress") {
+        fields.push(textField("Progress (%)", "progress", proposal.progress ?? "", { type: "number", min: 0, max: 99 }));
+    }
+    if (intent === "assign") fields.push(memberField(task, proposal.assignee));
+    const requiredNote = ["block", "help", "client_request", "request"].includes(intent);
+    fields.push(textField(requiredNote ? "Details" : "Note", "note", proposal.note ?? "",
+        { multiline: true, required: requiredNote, max: ["client_request", "request"].includes(intent) ? 400 : 240 }));
+    fields.push(`<button class="action-link" type="button" data-action="read-draft">Read draft aloud</button>`);
+    openDialog({
+        heading: intentLabels[intent] ?? "Review update",
+        description: task ? `${task.title} · Check the details before saving.` : "Check the details before saving.",
+        fields: fields.join(""),
+        label: ["client_request", "request"].includes(intent) ? "Send request" : "Confirm update",
+        submit: async values => {
+            const result = await api("/api/confirm/", { ...values, proposal_id: proposalId });
+            applyResponse(result);
+            showResult(result.answer ?? result.message ?? "Update saved", true);
+            voiceStatus("Update saved.");
+        },
+    });
+    byId("dialog-fields").dataset.readback = describeDraft(proposal);
+}
+
+function showResult(message, speak = false) {
+    actionState.response = message;
+    actionState.responseLanguage = language.value;
+    const element = byId("voice-result");
+    element.innerHTML = `<p>${esc(message)}</p>${speak ? '<button class="action-link" type="button" data-action="read-reply">Read aloud</button>' : ""}`;
+    element.hidden = false;
+}
+
+function receiveUpdate(result) {
+    applyResponse(result);
+    if (result.proposal) {
+        proposalReview(result);
+        voiceStatus("Review the draft before saving.");
+    } else if (result.clarification) {
+        showResult(result.clarification, true);
+        voiceStatus("The update needs clarification.");
+    } else if (result.answer) {
+        if (result.preview) {
+            actionState.scenario = result.preview;
+            render(actionState.snapshot);
+        }
+        showResult(result.answer, true);
+        voiceStatus("Answer ready.");
+    }
+}
+
+async function sendUpdate(path, payload, message) {
+    if (actionState.submitting) return;
+    actionState.submitting = true;
+    byId("send-text").disabled = true;
+    setRecordControl(recorder.state);
+    voiceStatus(message);
+    try {
+        receiveUpdate(await api(path, payload));
+        return true;
+    } catch (error) {
+        voiceStatus(error.message === "Failed to fetch" ? "Connection lost. Your update hasn’t been saved. Retry when you’re online." : error.message, true);
+        return false;
+    } finally {
+        actionState.submitting = false;
+        byId("send-text").disabled = false;
+        setRecordControl(recorder.state);
+    }
+}
+
+const recorder = new BrowserRecorder({
+    onState: setRecordControl,
+    onError: message => voiceStatus(message, true),
+    onClip: blob => {
+        const payload = new FormData();
+        payload.append("audio", blob, clipFilename(blob));
+        for (const [name, value] of Object.entries(recordingContext ?? currentVoiceContext())) {
+            if (value != null) payload.append(name, value);
+        }
+        void sendUpdate("/api/voice/", payload, "Listening to your update…");
+    },
+});
+
+function browserReadback(message, locale, version) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
+    const letters = message.match(/\p{Letter}/gu) ?? [];
+    const source = letters.some(letter => /\p{Script=Devanagari}/u.test(letter)) ? "hi"
+        : letters.some(letter => /\p{Script=Bengali}/u.test(letter)) ? "bn"
+        : /[a-z]/i.test(message) ? "en" : "";
+    const prefix = locale === "hinglish" ? "hi" : locale.split("-")[0].toLowerCase();
+    if (prefix !== source) return false;
+    const voices = speechSynthesis.getVoices().filter(voice => voice.localService);
+    const voice = voices.find(item => item.lang.toLowerCase() === locale.toLowerCase())
+        ?? voices.find(item => item.lang.toLowerCase().split("-")[0] === prefix);
+    if (!voice) return false;
+    try {
+        const utterance = new SpeechSynthesisUtterance(message);
+        utterance.lang = voice.lang;
+        utterance.voice = voice;
+        utterance.addEventListener("error", () => {
+            if (version === actionState.playbackVersion) {
+                voiceStatus("Playback was unavailable. The text is still visible.", true);
+            }
+        });
+        speechSynthesis.speak(utterance);
+        voiceStatus("Reading with a voice on this device.");
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function haltPlayback() {
+    actionState.playbackVersion += 1;
+    playback.pause();
+    if (actionState.audioUrl) URL.revokeObjectURL(actionState.audioUrl);
+    actionState.audioUrl = null;
+    playback.removeAttribute("src");
+    playback.hidden = true;
+    window.speechSynthesis?.cancel();
+}
+
+async function speak(message, locale = language.value) {
+    if (!message) return;
+    haltPlayback();
+    const version = actionState.playbackVersion;
+    if (actionState.snapshot?.speech?.tts === "none") {
+        if (!browserReadback(message, locale, version)) voiceStatus("Spoken playback in this language is unavailable. You can read the reply on screen.", true);
+        return;
+    }
+    try {
+        const blob = await api("/api/speak/", { text: message.slice(0, 600), language: locale }, { media: true });
+        if (version !== actionState.playbackVersion) return;
+        if (!(blob instanceof Blob)) throw new Error("No audio was returned.");
+        actionState.audioUrl = URL.createObjectURL(blob);
+        playback.src = actionState.audioUrl;
+        playback.hidden = false;
+        await playback.play().catch(() => {
+            if (version !== actionState.playbackVersion) return;
+            if (dialog.open) notice("Audio is ready in the Voice desk. Press play after closing the review.");
+            else voiceStatus("Press play on the audio controls below.");
+        });
+    } catch {
+        if (version !== actionState.playbackVersion) return;
+        if (!browserReadback(message, locale, version)) voiceStatus("Spoken playback in this language is unavailable. You can read the reply on screen.", true);
+    }
+}
+
+function focusVoice(id) {
+    if (id && [...taskSelect.options].some(option => option.value === String(id))) taskSelect.value = String(id);
+    voicePanel.scrollIntoView({ block: "nearest", behavior: "auto" });
+    const record = byId("record");
+    if (record.disabled || microphoneAvailability()) textEntry.focus({ preventScroll: true });
+    else record.focus({ preventScroll: true });
+}
+
+async function perform(action, details = {}) {
+    const result = await api("/api/action/", { action, ...details });
+    if (result.preview) actionState.scenario = result.preview;
+    if (action === "apply_preview") actionState.scenario = null;
+    applyResponse(result);
+    return result;
+}
+
+function queueKey(data) {
+    return `${queuePrefix}${data.user.username}:${data.event.id}`;
+}
+
+function pendingUpdates(data) {
+    try {
+        return list(JSON.parse(sessionStorage.getItem(queueKey(data)) ?? "[]"))
+            .filter(item => Date.now() - item.savedAt < 12 * 60 * 60 * 1000);
+    } catch {
+        return [];
+    }
+}
+
+function savePending(data, entries) {
+    if (entries.length) sessionStorage.setItem(queueKey(data), JSON.stringify(entries));
+    else sessionStorage.removeItem(queueKey(data));
+}
+
+function pendingCard(data) {
+    const rows = pendingUpdates(data).map(item => {
+        const task = list(data.tasks).find(candidate => candidate.id === Number(item.details.task_id));
+        const action = intentLabels[item.action] || item.action;
+        return `<div class="list-row"><div class="list-copy"><strong>${esc(task ? `${task.title} · ${action}` : action)}</strong>
+        <p>${esc(item.problem || "Waiting for the connection. The team will see this only after it is saved.")}</p></div>
+        <div class="inline-actions">${item.problem && task ? button("Review", "review-pending", item.details.idempotency_key) : ""}
+        ${button("Discard", "discard-pending", item.details.idempotency_key)}</div></div>`;
+    }).join("");
+    return rows ? card("Pending updates", `<div class="compact-list">${rows}</div>`) : "";
+}
+
+async function performOrQueue(action, details) {
+    const data = actionState.snapshot;
+    const scoped = data && ["worker", "lead"].includes(data.role) && offlineActions.has(action) && details.version;
+    const payload = { ...details, event_id: availableEventId() };
+    if (!scoped) return perform(action, payload);
+    if (navigator.onLine) {
+        try {
+            return await perform(action, payload);
+        } catch (error) {
+            if (!(error instanceof TypeError) || error.status) throw error;
+        }
+    }
+    const entries = pendingUpdates(data);
+    if (entries.some(item => Number(item.details.task_id) === Number(payload.task_id))) {
+        throw new Error("One update is already pending for this task. Review it before adding another.");
+    }
+    savePending(data, [...entries, { action, details: payload, savedAt: Date.now(), problem: "" }]);
+    render(data);
+    renderSync("Offline · update pending", "stale");
+    notice("Saved in this tab. It will sync after reconnecting.");
+    return null;
+}
+
+async function replayPending(data) {
+    if (replaying || !navigator.onLine) return;
+    const entries = pendingUpdates(data);
+    if (!entries.some(item => !item.problem)) return;
+    replaying = true;
+    try {
+        for (const item of entries.filter(candidate => !candidate.problem)) {
+            const key = item.details.idempotency_key;
+            if (!pendingUpdates(data).some(candidate => candidate.details.idempotency_key === key)) continue;
+            try {
+                const result = await api("/api/action/", { ...item.details, action: item.action });
+                savePending(data, pendingUpdates(data).filter(candidate => candidate.details.idempotency_key !== key));
+                if (availableEventId() === data.event.id) applyResponse(result);
+            } catch (error) {
+                if (!error.status || error.status >= 500) break;
+                if (error.status === 401) {
+                    savePending(data, []);
+                    break;
+                }
+                savePending(data, pendingUpdates(data).map(candidate => candidate.details.idempotency_key === key
+                    ? { ...candidate, problem: error.message } : candidate));
+            }
+        }
+        if (availableEventId() === data.event.id && actionState.snapshot) render(actionState.snapshot);
+    } finally {
+        replaying = false;
+    }
+}
+
+function reviewAction(action, details, config) {
+    const key = requestKey();
+    openDialog({
+        ...config,
+        submit: values => performOrQueue(action, { ...details, ...values, idempotency_key: key }),
+    });
+}
+
+function previewDialog(data) {
+    const choices = list(data.tasks).filter(task => task.state === "assigned" && !task.is_milestone);
+    if (!choices.length) {
+        notice("A preview needs an unstarted task.", true);
+        return;
+    }
+    const preferred = choices.find(task => /portrait/i.test(task.title)) ?? choices[0];
+    const options = choices.map(task => `<option value="${esc(task.id)}"${task === preferred ? " selected" : ""}>${esc(task.title)} (${esc(task.duration)} min)</option>`).join("");
+    reviewAction("preview", {}, {
+        heading: "Preview a schedule change",
+        description: "Try a new duration and see its effect on the next milestone.",
+        fields: `<label class="field"><span>Unstarted task</span><select name="task_id" required>${options}</select></label>`
+            + textField("Proposed duration in minutes", "duration", Math.max(1, preferred.duration - 5), { type: "number", min: 1, max: 240, required: true }),
+        label: "Preview",
+    });
+}
+
+function applyPreview() {
+    const scenario = actionState.scenario;
+    if (!scenario) return;
+    reviewAction("apply_preview", { task_id: scenario.task_id, duration: scenario.duration, revision: scenario.revision }, {
+        heading: "Apply schedule preview",
+        description: `${scenario.task} will take ${scenario.duration} min. The next milestone is expected at ${clock(scenario.forecast)} IST.`,
+        fields: textField("Reason for change", "note", "", { multiline: true }),
+        label: "Apply to live schedule",
+    });
+}
+
+function publicationDialog(data) {
+    const forecast = data.forecast ?? {};
+    const details = { revision: data.revision };
+    reviewAction("publish", details, {
+        heading: "Publish client update",
+        description: forecast.forecast ? `The client will see ${forecast.title} at ${forecast.forecast} IST.`
+            : "The client will see an unconfirmed milestone time.",
+        fields: textField("Message to the client", "note", "", { multiline: true, max: 280 })
+            + textField("Next check-in (IST)", "next_check_in", "", { type: "time" }),
+        label: "Publish update",
+    });
+}
+
+function taskAction(action, task, data) {
+    if (!task) return;
+    const details = { task_id: task.id, version: task.version };
+    if (action === "ack") {
+        void performOrQueue("ack", { ...details, idempotency_key: requestKey() }).catch(error => notice(error.message, true));
+        return;
+    }
+    if (action === "assign") {
+        reviewAction("assign", details, { heading: "Assign task", description: task.title,
+            fields: memberField(task, task.assignee ?? ""), label: "Assign" });
+        return;
+    }
+    const onBehalf = ["start", "done"].includes(action) && task.assignee !== data.user?.username;
+    reviewAction(action, details, {
+        heading: intentLabels[action], description: task.title,
+        fields: onBehalf ? textField("Reason for submitting on behalf", "note", "", { multiline: true, required: true }) : "",
+        label: "Confirm",
+    });
+}
+
+const actionHandlers = {
+    refresh: () => refresh({ force: true }),
+    "close-dialog": closeDialog,
+    "voice-focus": focusVoice,
+    "read-reply": () => speak(actionState.response, actionState.responseLanguage),
+    "read-draft": () => speak(byId("dialog-fields").dataset.readback),
+    "advance-clock": () => reviewAction("advance_clock", {}, {
+        heading: "Advance demo clock",
+        description: "Move the event clock forward to test scheduled work and stale reports.",
+        fields: textField("Minutes to advance", "minutes", 5, { type: "number", min: 1, max: 120, required: true }),
+        label: "Advance clock",
+    }),
+    "edit-progress": (id, data) => {
+        const task = list(data.tasks).find(item => item.id === Number(id));
+        if (!task) return;
+        reviewAction("update", { task_id: task.id, version: task.version }, {
+            heading: "Update estimate", description: task.title,
+            fields: textField("Estimated finish (IST)", "eta", "", { type: "time", required: true })
+                + textField("Progress note", "note", "", { multiline: true }),
+            label: "Confirm estimate",
+        });
+    },
+    "report-blocker": (id, data) => {
+        const task = list(data.tasks).find(item => item.id === Number(id));
+        if (!task) return;
+        reviewAction("block", { task_id: task.id, version: task.version }, {
+            heading: "Report a blocker", description: task.title,
+            fields: textField("What is blocking this task?", "note", "", { multiline: true, required: true }),
+            label: "Confirm blocker",
+        });
+    },
+    "discard-pending": (id, data) => {
+        savePending(data, pendingUpdates(data).filter(item => item.details.idempotency_key !== id));
+        render(data);
+    },
+    "review-pending": (id, data) => {
+        const item = pendingUpdates(data).find(entry => entry.details.idempotency_key === id);
+        const task = list(data.tasks).find(candidate => candidate.id === Number(item?.details.task_id));
+        if (!item || !task) return;
+        const confirmKey = requestKey();
+        openDialog({
+            heading: intentLabels[item.action] || "Review pending update",
+            description: `${task.title} · ${statusLabels[task.status]?.[0] ?? task.status}. ${item.details.eta ? `Pending estimate ${item.details.eta} IST.` : ""}`,
+            fields: item.details.note ? textField("Note", "note", item.details.note, { multiline: true }) : "",
+            label: "Confirm against current status",
+            submit: async values => {
+                await perform(item.action, { ...item.details, ...values, version: task.version, idempotency_key: confirmKey });
+                savePending(data, pendingUpdates(data).filter(entry => entry.details.idempotency_key !== id));
+                render(actionState.snapshot);
+            },
+        });
+    },
+    arrange: (_, data) => {
+        const choices = [["work", "Run of show"], ["progress", "Team progress"], ["resources", "Rentals and budget"], ["coordination", "Timeline and requests"]];
+        const current = preference(data);
+        openDialog({
+            heading: "Arrange overview", description: "Choose the first section below the milestone. This preference is saved in this browser.",
+            fields: `<label class="field"><span>First section</span><select name="section">${choices.map(([id, label]) =>
+                `<option value="${id}"${id === current ? " selected" : ""}>${label}</option>`).join("")}</select></label>`,
+            label: "Save order", submit: async values => {
+                localStorage.setItem(preferenceKey(data), values.section);
+                render(actionState.snapshot);
+            },
+        });
+    },
+    preview: (_, data) => previewDialog(data),
+    "apply-preview": applyPreview,
+    "dismiss-preview": (_, data) => { actionState.scenario = null; render(data); },
+    publish: (_, data) => publicationDialog(data),
+    "open-event": async id => {
+        recorder.cancel();
+        actionState.scenario = null;
+        actionState.event = Number(id);
+        actionState.view = "schedule";
+        await refresh({ force: true });
+    },
+    "return-asset": id => reviewAction("asset_return", { asset_id: id }, {
+        heading: "Confirm rental return", fields: textField("Return note", "note", "", { multiline: true }), label: "Mark returned",
+    }),
+    "add-cost": () => reviewAction("budget_add", {}, {
+        heading: "Record cost",
+        fields: textField("Cost label", "label", "", { required: true, max: 100 })
+            + textField("Amount (₹)", "amount", "", { type: "number", min: 1, max: 100000000, required: true }),
+        label: "Record cost",
+    }),
+    "pay-cost": id => reviewAction("budget_pay", { entry_id: id }, {
+        heading: "Confirm payment", description: "Mark this recorded cost as paid.",
+        label: "Mark paid",
+    }),
+    "client-request": () => reviewAction("request", {}, {
+        heading: "Request a change", description: "Your planner will review this request.",
+        fields: textField("What would you like changed?", "note", "", { multiline: true, max: 400, required: true }),
+        label: "Send request",
+    }),
+    "resolve-request": id => reviewAction("request_resolve", { request_id: id }, {
+        heading: "Reply to client", description: "This reply will appear for the client who asked.",
+        fields: textField("Reply", "note", "", { multiline: true, max: 400, required: true }), label: "Send and resolve",
+    }),
+};
+
+document.addEventListener("click", async event => {
+    const trigger = event.target.closest("button[data-action], button[data-view]");
+    if (!trigger) return;
+    const data = actionState.snapshot;
+    if (trigger.dataset.view && data) {
+        actionState.view = trigger.dataset.view;
+        render(data);
+        const active = byId("nav").querySelector('[aria-current="page"]');
+        active?.focus();
+        return;
+    }
+    const action = trigger.dataset.action;
+    if (!action) return;
+    const id = trigger.dataset.id;
+    try {
+        if (actionHandlers[action]) await actionHandlers[action](id, data);
+        else if (data && ["ack", "start", "done", "clear_block", "assign"].includes(action)) {
+            taskAction(action, list(data.tasks).find(task => task.id === Number(id)), data);
+        }
+    } catch (error) {
+        notice(error.message, true);
+    }
+});
+
+byId("review-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!dialogSubmit) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const submit = byId("dialog-submit");
+    const errorMessage = byId("dialog-error");
+    errorMessage.hidden = true;
+    submit.disabled = true;
+    try {
+        await dialogSubmit(values);
+        closeDialog();
+    } catch (error) {
+        errorMessage.textContent = error.message;
+        errorMessage.hidden = false;
+        if (error.status === 409) void refresh({ force: true });
+    } finally {
+        submit.disabled = false;
+    }
+});
+
+byId("record").addEventListener("click", () => {
+    if (recorder.state === "recording") recorder.stop();
+    else {
+        haltPlayback();
+        recordingContext = currentVoiceContext();
+        void recorder.start();
+    }
+});
+
+byId("cancel-recording").addEventListener("click", () => {
+    recorder.cancel();
+    voiceStatus("Recording discarded.");
+});
+
+byId("voice-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const text = textEntry.value.trim();
+    if (!text) {
+        voiceStatus("Type a short update or question first.", true);
+        return;
+    }
+    const sent = await sendUpdate("/api/propose/", { ...currentVoiceContext(), text }, "Preparing your update…");
+    if (sent && textEntry.value.trim() === text) textEntry.value = "";
+});
+
+byId("voice-example").addEventListener("click", event => {
+    textEntry.value = event.currentTarget.dataset.example;
+    textEntry.focus();
+});
+
+language.value = "en-IN";
+document.querySelector('form[action="/logout/"]')?.addEventListener("submit", () => {
+    try {
+        Object.keys(sessionStorage).filter(key => key.startsWith(queuePrefix)).forEach(key => sessionStorage.removeItem(key));
+    } catch {
+        // The browser can disable session storage. Server sign-out still proceeds.
+    }
+});
+window.addEventListener("pagehide", () => {
+    recorder.cancel();
+    haltPlayback();
+});
+window.addEventListener("online", () => void refresh({ force: true }));
+window.addEventListener("offline", () => renderSync("Offline · last confirmed view", "stale"));
+const unavailable = microphoneAvailability();
+if (unavailable) voiceStatus(unavailable, true);
+void refresh();
+setInterval(() => {
+    if (document.visibilityState === "visible") void refresh();
+}, 2000);

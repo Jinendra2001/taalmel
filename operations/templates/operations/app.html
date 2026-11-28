@@ -1,0 +1,96 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#f4f6f3">
+    <title>Taalmel · Event operations</title>
+    <link rel="stylesheet" href="{% static 'operations/taalmel.css' %}">
+    <script type="module" src="{% static 'operations/app.js' %}"></script>
+</head>
+<body class="app-body">
+    <a class="skip-link" href="#main">Skip to workspace</a>
+    <div class="workspace">
+        <aside class="sidebar" aria-label="Workspace">
+            <a class="brand" href="/" aria-label="Taalmel home">
+                <span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>Taalmel<span class="brand-period">.</span></span>
+            </a>
+            <nav id="nav" class="workspace-nav" aria-label="Workspace sections"></nav>
+            <div class="sidebar-bottom">
+                <div class="profile">
+                    <span class="avatar" id="profile-avatar" aria-hidden="true">T</span>
+                    <div><strong id="profile-name">{{ request.user.get_full_name|default:request.user.username }}</strong><span id="profile-role">Workspace</span></div>
+                </div>
+                <form action="/logout/" method="post">{% csrf_token %}<button class="quiet-button" type="submit">Sign out</button></form>
+            </div>
+        </aside>
+        <main id="main" class="main-area" tabindex="-1">
+            <header class="topbar">
+                <span class="breadcrumb" id="breadcrumb">Workspace</span>
+                <span class="sync-state" id="sync-state"><span class="sync-dot"></span><span>Connecting</span></span>
+            </header>
+            <div class="content-grid">
+                <div class="page-content">
+                    <div id="page-header" class="page-header">
+                        <h1>Loading workspace</h1>
+                    </div>
+                    <div id="dashboard" class="dashboard" aria-label="Event workspace"></div>
+                </div>
+                <section class="voice-panel card" id="voice-panel" aria-labelledby="voice-heading" hidden>
+                    <div class="voice-heading">
+                        <div>
+                            <h2 id="voice-heading">Voice desk</h2>
+                            <p id="voice-copy">Ask a question or report an update.</p>
+                        </div>
+                        <label class="language-picker"><span class="sr-only">Readback language</span>
+                            <select id="voice-language">
+                                <option value="hi-IN">हिन्दी</option>
+                                <option value="en-IN">English</option>
+                                <option value="bn-IN">বাংলা</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label class="field voice-task-field" id="voice-task-field">
+                        <span>Task context</span>
+                        <select id="voice-task"><option value="">Any task</option></select>
+                    </label>
+                    <div class="record-area">
+                        <button id="record" type="button" class="record-button" aria-describedby="voice-status" aria-pressed="false">
+                            <span class="mic-icon" aria-hidden="true"></span><span id="record-label">Start recording</span>
+                        </button>
+                        <p id="voice-status" class="voice-status" role="status">Record a clip up to 20 seconds.</p>
+                        <button id="cancel-recording" class="quiet-button" type="button" hidden>Cancel recording</button>
+                    </div>
+                    <form id="voice-form" class="voice-form">
+                        {% csrf_token %}
+                        <label class="field" for="voice-text"><span>Type an update or question</span></label>
+                        <div class="voice-entry"><textarea id="voice-text" rows="2" maxlength="600" placeholder="What’s holding up the entrance?"></textarea>
+                            <button type="submit" class="button button-secondary" id="send-text">Send</button></div>
+                    </form>
+                    <button class="voice-example quiet-button" id="voice-example" type="button"></button>
+                    <div class="voice-result" id="voice-result" aria-live="polite" hidden></div>
+                    <audio id="playback" controls preload="none" aria-label="Spoken response" hidden></audio>
+                </section>
+            </div>
+        </main>
+    </div>
+    <dialog id="review-dialog" class="review-dialog">
+        <form id="review-form">
+            <div class="dialog-header">
+                <div><h2 id="dialog-heading">Review update</h2><p id="dialog-description"></p></div>
+                <button class="icon-button" type="button" data-action="close-dialog" aria-label="Close review">×</button>
+            </div>
+            <div id="dialog-fields" class="dialog-fields"></div>
+            <p id="dialog-error" class="field-error" role="alert" hidden></p>
+            <div class="dialog-footer">
+                <button class="button button-secondary" type="button" data-action="close-dialog">Cancel</button>
+                <button id="dialog-submit" class="button button-primary" type="submit">Confirm</button>
+            </div>
+        </form>
+    </dialog>
+    <div id="notice" class="toast" role="status" hidden></div>
+    <noscript><p class="notice-static">Enable JavaScript to use the Taalmel workspace.</p></noscript>
+</body>
+</html>
