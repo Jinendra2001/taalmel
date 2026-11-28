@@ -79,6 +79,11 @@ _COMPACT_CLOCK = re.compile(
     r"\b(?:at|by|eta|around)\s*:?\s*(0\d|1[3-9]|2[0-3])([0-5]\d)(?!\w|[,.]\d)",
     re.IGNORECASE,
 )
+_COMPACT_ALTERNATIVE = re.compile(
+    r"\b(?:or|to)\s+(0\d|1[3-9]|2[0-3])([0-5]\d)(?!\w|[,.]\d)",
+    re.IGNORECASE,
+)
+_REGIONAL_EVENING = ("साँझ", "सांझ", "saanjh", "sanjh")
 _ISO_HOUR = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _PERCENTAGE = re.compile(r"(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*(?:%|percent\b|प्रतिशत|শতাংশ)", re.I)
 _NEXT = re.compile(
@@ -301,20 +306,21 @@ def _clock(text):
     times = {f"{match[1]}:{match[2]}" for match in _COMPACT_CLOCK.finditer(text)}
     fuzzy = False
     normal = _normalise(text)
+    evening = _contains(normal, "evening", "शाम", "shaam", "সন্ধ্যা", *_REGIONAL_EVENING)
+    morning = _contains(normal, "morning", "सुबह", "subah", "সকাল")
     for match in _CLOCK.finditer(text):
         hour, minute = map(int, match.group(1, 2))
         suffix = match[3] or ""
-        if not suffix and hour < 13:
-            if _contains(normal, "evening", "शाम", "shaam", "সন্ধ্যা"):
-                suffix = "p"
-            elif _contains(normal, "morning", "सुबह", "subah", "সকাল"):
-                suffix = "a"
+        if not suffix and 1 <= hour <= 12 and evening != morning:
+            suffix = "p" if evening else "a"
         if suffix and 1 <= hour <= 12:
             hour = hour % 12 + (12 if suffix.lower() == "p" else 0)
         elif suffix or (1 <= hour <= 12 and not match[1].startswith("0")):
             fuzzy = True
             continue
         times.add(f"{hour:02}:{minute:02}")
+    if times:
+        times.update(f"{match[1]}:{match[2]}" for match in _COMPACT_ALTERNATIVE.finditer(text))
     return next(iter(times)) if len(times) == 1 and not fuzzy else "", fuzzy or len(times) > 1
 
 
@@ -611,9 +617,10 @@ def interpret(text: str, context: dict) -> dict:
     text = text.strip()[:1000]
     if not any(char.isalnum() for char in text):
         return _clarify("I couldn't hear an update clearly. Try again or use the form.")
-    # Some recognizers emit "expected at 1810" for an explicit 24-hour time.
-    # Resolve it locally so dropped punctuation does not force a repeat.
-    if _COMPACT_CLOCK.search(text) and _intent(text, _normalise(text), context) == "eta":
+    # Resolve explicit clock forms that providers may return without punctuation
+    # or with the regional evening word preserved in a mixed-language transcript.
+    normal = _normalise(text)
+    if (_COMPACT_CLOCK.search(text) or _contains(normal, *_REGIONAL_EVENING)) and _intent(text, normal, context) == "eta":
         return _rules(text, context)
     provider = _text_provider()
     if provider in _KEYS:
