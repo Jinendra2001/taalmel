@@ -75,6 +75,10 @@ _CLOCK = re.compile(
     r"(?:\s*([ap])\.?\s*m\.?(?!\w))?",
     re.IGNORECASE,
 )
+_COMPACT_CLOCK = re.compile(
+    r"\b(?:at|by|eta|around)\s*:?\s*(0\d|1[3-9]|2[0-3])([0-5]\d)(?!\w|[,.]\d)",
+    re.IGNORECASE,
+)
 _ISO_HOUR = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _PERCENTAGE = re.compile(r"(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*(?:%|percent\b|प्रतिशत|শতাংশ)", re.I)
 _NEXT = re.compile(
@@ -294,7 +298,7 @@ def _task_labels(task):
 
 def _clock(text):
     """Return a time only when a numeric clock reading has one interpretation."""
-    times = set()
+    times = {f"{match[1]}:{match[2]}" for match in _COMPACT_CLOCK.finditer(text)}
     fuzzy = False
     normal = _normalise(text)
     for match in _CLOCK.finditer(text):
@@ -607,6 +611,10 @@ def interpret(text: str, context: dict) -> dict:
     text = text.strip()[:1000]
     if not any(char.isalnum() for char in text):
         return _clarify("I couldn't hear an update clearly. Try again or use the form.")
+    # Some recognizers emit "expected at 1810" for an explicit 24-hour time.
+    # Resolve it locally so dropped punctuation does not force a repeat.
+    if _COMPACT_CLOCK.search(text) and _intent(text, _normalise(text), context) == "eta":
+        return _rules(text, context)
     provider = _text_provider()
     if provider in _KEYS:
         try:

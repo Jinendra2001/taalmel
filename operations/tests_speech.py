@@ -111,11 +111,18 @@ class RuleIntentTests(unittest.TestCase):
         self.assertEqual(result["note"], "गाड़ी 6:10 PM तक पहुँच जाएगी।")
 
     def test_unqualified_or_conflicting_eta_remains_a_clarification(self):
-        for text in ("Arrival ETA 6:10", "ETA 18:10 or 18:50"):
+        for text in ("Arrival ETA 6:10", "ETA 18:10 or 18:50", "ETA at 1810 or by 1850",
+                     "Arrival ETA 1810.50", "Arrival ETA 1265"):
             with self.subTest(text=text):
                 result = speech.interpret(text, CONTEXT)
                 self.assertEqual(result["intent"], "clarify")
                 self.assertEqual(result["eta"], "")
+
+    def test_provider_rendered_compact_clock_is_normalized(self):
+        heard = "Transport handover expected at 1810. Transport hand"
+        result = speech.interpret(heard, CONTEXT)
+        self.assertEqual((result["intent"], result["task_id"], result["eta"]), ("eta", 7, "18:10"))
+        self.assertEqual(result["note"], heard)
 
     def test_questions_and_negation_do_not_mark_completion(self):
         self.assertEqual(speech.interpret("Why are portraits blocked?", CONTEXT)["intent"], "ask")
