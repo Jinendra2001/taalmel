@@ -4,6 +4,10 @@
 
 Taalmel is a voice-first operations desk for on-ground teams in India. Crew members report progress, timing or problems as they work. Team leads coordinate handoffs, managers see how changes affect the schedule, business owners follow several events, and clients see the milestone updates their planner publishes. The browser prototype uses a synthetic sangeet and exhibition. All demo names, dates, schedule figures and budget amounts are illustrative.
 
+## Hosted demo sign-in
+
+Open the [Taalmel sign-in page](https://taalmel.onrender.com/login/). The six demo accounts are `worker` (Aman Shah), `photo` (Ishaan Verma), `lead` (Neha Kapoor), `manager` (Riya Sharma), `owner` (Arjun Rao) and `client` (Anaya Mehta). They share the hosted demo password that the repository owner can find as `TAALMEL_DEMO_PASSWORD` in the [Render service environment](https://dashboard.render.com/web/srv-dc59q0uc6qcc73899vcg/env). Use `manager` for operational admin actions. The prototype uses pre-created role accounts and has no public signup.
+
 ## Run locally
 
 Use the Python version in [`.python-version`](.python-version). Run these commands from the project directory after cloning the private repository with your authorized GitHub account.
@@ -44,7 +48,7 @@ The manager can also use **Resources** to record a spend commitment and mark a r
 - Open the hosted HTTPS URL or a localhost URL on the same device. Check browser site permission and the operating system’s microphone permission. For a phone on a different device, use the hosted HTTPS URL. An ordinary HTTP LAN address generally cannot request microphone access.
 - In the **Voice desk**, select the reply language, then press **Start recording** and speak a short update. Press **Stop and review** to send it. Capture stops after 20 seconds. If a correction is needed, edit the supported proposed fields or discard and retry; task ambiguity calls for choosing a task or speaking its name.
 - For noisy spaces, bring the mic closer, keep the utterance short and say the task and time clearly. The recorder requests browser echo cancellation and noise suppression where supported. The language selector controls the reply; automatic speech recognition can handle mixed-language input, and reliability varies with speakers, site noise and audio format.
-- Play a reply with its audio controls if the browser blocks autoplay. Local playback may use an installed device voice when the returned text matches that language. Typed text and action forms are available if permission is denied, the recording fails, or the provider is unavailable. Validate microphone permissions and playback on the actual device and browser used for the demo.
+- Play a reply with its audio controls if the browser blocks autoplay. The draft review has its own player and reads the fields as edited. Local playback may use an installed device voice when the returned text matches that language. Typed text and action forms are available if permission is denied, the recording fails, or the provider is unavailable. Validate microphone permissions and playback on the actual device and browser used for the demo.
 
 ## Deploy the private repository on Render
 
