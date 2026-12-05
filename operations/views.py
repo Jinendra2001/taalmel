@@ -2,11 +2,12 @@ from functools import wraps
 import json
 
 from django.core.cache import cache
-from django.db import OperationalError
+from django.db import OperationalError, transaction
 from django.http import HttpResponse, JsonResponse
+from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from . import services, speech
+from . import input_journal, services, speech
 
 
 def api_view(view):
@@ -63,6 +64,14 @@ def snapshot_view(request):
     return JsonResponse(current)
 
 
+@require_GET
+@api_view
+def activity_view(request):
+    return JsonResponse(input_journal.page(
+        request.user, request.GET.get("event_id"), request.GET.get("before"), request.GET.get("source"),
+    ))
+
+
 def requested_language(value):
     value = services.clean_text(value or "en-IN", limit=12, required=True).lower().split("-")[0]
     locales = {"en": "en-IN", "hi": "hi-IN", "bn": "bn-IN"}
@@ -71,41 +80,65 @@ def requested_language(value):
     return locales[value]
 
 
-def _speech_context(user, event_id, task_id, language):
-    current = services.snapshot(user, event_id)
+def _input_details(user, event_id, task_id, language, mode):
+    member = services.access(user, event_id)
+    mode = mode or input_journal.Mode.OPERATIONS
+    if mode not in input_journal.Mode.values:
+        raise services.DomainError("Choose operations or insights.")
+    if mode == input_journal.Mode.INSIGHTS:
+        from .insights import INSIGHTS_ROLES
+
+        if member.role not in INSIGHTS_ROLES:
+            raise services.DomainError("Insights are unavailable for this role.", 403)
+    task = None
     if task_id not in (None, ""):
+        if member.role == services.Role.CLIENT:
+            raise services.DomainError("Use your approved milestone view.", 403)
         task_id = services.integer(task_id, "task", 1, 2**31 - 1)
-        if not any(task["id"] == task_id for task in current["tasks"]):
-            raise services.DomainError("This task is unavailable for your account.", 403)
-    else:
-        task_id = None
-    return current, {
-        "role": current["role"], "selected_task_id": task_id, "tasks": current["tasks"],
-        "members": current["members"], "assets": current["assets"],
-        "language": requested_language(language),
+        task = services.task_lookup(member, task_id)
+    return member, task, requested_language(language), mode
+
+
+def _submit_input(user, entry, text, reply_language, detected_language):
+    if entry.mode == input_journal.Mode.INSIGHTS:
+        from . import insights
+
+        result = insights.answer_insights(user, entry.event_id, text)
+        input_journal.finish(entry, input_journal.Status.ANSWERED, result["answer"])
+        return {"ok": True, "transcript": text, "intent": "ask", "language": reply_language, **result}
+
+    current = services.snapshot(user, entry.event_id)
+    context = {
+        "role": current["role"], "selected_task_id": entry.task_id, "tasks": current["tasks"],
+        "members": current["members"], "assets": current["assets"], "language": reply_language,
     }
+    if entry.source == input_journal.Source.VOICE:
+        context["input_language"] = detected_language
+    return _interpret_result(user, text, current, context, entry, detected_language)
 
 
-def _interpret_result(user, text, current, context, *, source="typed", detected_language=None):
+def _interpret_result(user, text, current, context, entry, detected_language):
     parsed = speech.interpret(text, context)
     intent = parsed.get("intent")
     event_id = current["event"]["id"]
     english = parsed.get("english", "")
-    capture = {"source": source, "transcript": text, "english": english,
+    capture = {"source": entry.source, "transcript": text, "english": english,
                "language": detected_language or context["language"]}
     other = {"transcript": text, "intent": intent, "english": english, "language": context["language"]}
 
-    def record_exchange(kind, answer):
-        services.log_exchange(user, event_id, kind, capture, answer, context["selected_task_id"])
+    def record_exchange(kind, answer, status, *, task_id=entry.task_id):
+        with transaction.atomic():
+            services.log_exchange(user, event_id, kind, capture, answer, context["selected_task_id"])
+            input_journal.finish(entry, status, answer, english=english, task_id=task_id)
 
     if intent == "clarify":
         clarification = parsed.get("clarification") or "Please say that again."
-        record_exchange("clarify", clarification)
+        record_exchange("clarify", clarification, input_journal.Status.CLARIFICATION)
         return {"ok": True, **other, "clarification": clarification}
     if intent == "ask":
         question = parsed.get("question") or parsed.get("english") or text
         answer = services.answer(user, question, event_id)
-        record_exchange("ask", answer)
+        record_exchange("ask", answer, input_journal.Status.ANSWERED)
         return {"ok": True, **other, "question": question, "answer": answer}
     if intent == "what_if":
         preview = services.perform_action(user, {"action": "preview", "event_id": event_id,
@@ -114,7 +147,7 @@ def _interpret_result(user, text, current, context, *, source="typed", detected_
         data = preview["preview"]
         text_result = (f"The live forecast is {data['live'] or 'unknown'}. This preview estimates "
                        f"{data['forecast'] or 'an unknown time'}. The plan is unchanged.")
-        record_exchange("preview", text_result)
+        record_exchange("preview", text_result, input_journal.Status.ANSWERED, task_id=parsed["task_id"])
         return {**preview, **other, "answer": text_result}
     actions = {"ack": "ack", "start": "start", "complete": "done", "eta": "update", "block": "block",
                "clear_block": "clear_block", "progress": "update", "assign": "assign", "help": "block",
@@ -133,10 +166,16 @@ def _interpret_result(user, text, current, context, *, source="typed", detected_
     if intent == "help" and data["task_id"] is None:
         data["task_id"] = context["selected_task_id"]
         if data["task_id"] is None:
-            return {"ok": True, **other, "clarification": "Choose the task you need help with."}
+            clarification = "Choose the task you need help with."
+            input_journal.finish(entry, input_journal.Status.CLARIFICATION, clarification, english=english)
+            return {"ok": True, **other, "clarification": clarification}
     if intent == "asset_return":
         data["asset_id"] = parsed.get("asset_id")
-    result = services.propose(user, action, data, capture, expected_revision=current.get("revision"))
+    with transaction.atomic():
+        result = services.propose(user, action, data, capture, expected_revision=current.get("revision"))
+        proposal_task_id = result["proposal"].get("task_id") if action in services.TASK_ACTIONS else None
+        input_journal.finish(entry, input_journal.Status.DRAFT, "Awaiting confirmation.",
+                             proposal_id=result["proposal_id"], task_id=proposal_task_id or entry.task_id, english=english)
     result["proposal"].update(intent=intent, english=english, status=None)
     return {**result, **other}
 
@@ -144,34 +183,41 @@ def _interpret_result(user, text, current, context, *, source="typed", detected_
 @require_POST
 @api_view
 def propose_view(request):
+    received_at = timezone.now()
     data = json_payload(request)
     text = services.clean_text(data.get("text", ""), limit=600, required=True)
-    current, context = _speech_context(request.user, data.get("event_id"), data.get("task_id"), data.get("language"))
-    if speech.provider_status()["text"] != "rules":
-        voice_quota(request.user)
-    return JsonResponse(_interpret_result(request.user, text, current, context,
-                                          detected_language=speech.text_language(text)))
+    member, task, language, mode = _input_details(request.user, data.get("event_id"), data.get("task_id"),
+                                                  data.get("language"), data.get("mode"))
+    detected_language = speech.text_language(text)
+    entry = input_journal.start(member, task, input_journal.Source.TYPED, mode, received_at,
+                                transcript=data["text"], language=detected_language)
+    with input_journal.record_failures(entry):
+        if mode == input_journal.Mode.INSIGHTS or speech.provider_status()["text"] != "rules":
+            voice_quota(request.user)
+        return JsonResponse(_submit_input(request.user, entry, text, language, detected_language))
 
 
 @require_POST
 @api_view
 def voice_view(request):
-    current, context = _speech_context(request.user, request.POST.get("event_id"), request.POST.get("task_id"),
-                                       request.POST.get("language"))
+    received_at = timezone.now()
+    member, task, language, mode = _input_details(request.user, request.POST.get("event_id"), request.POST.get("task_id"),
+                                                  request.POST.get("language"), request.POST.get("mode"))
     recording = request.FILES.get("audio")
     if not recording or recording.size == 0:
         raise services.DomainError("Record a short clip to continue.")
     if recording.size > 6 * 1024 * 1024:
         raise services.DomainError("Keep the recording under 20 seconds.", 413)
-    if current["role"] == services.Role.CLIENT and request.POST.get("task_id"):
-        raise services.DomainError("Use your approved milestone view.", 403)
-    voice_quota(request.user)
-    recognized = speech.transcribe(recording.read(), recording.content_type or "")
-    input_language = recognized.get("lang")
-    context["input_language"] = input_language
-    transcript = services.clean_text(recognized["transcript"], limit=600, required=True)
-    return JsonResponse(_interpret_result(request.user, transcript, current, context,
-                                          source="voice", detected_language=input_language))
+    entry = input_journal.start(member, task, input_journal.Source.VOICE, mode, received_at)
+    with input_journal.record_failures(entry):
+        voice_quota(request.user)
+        recognized = speech.transcribe(recording.read(), recording.content_type or "")
+        detected_language = recognized.get("lang")
+        raw = recognized["transcript"]
+        input_journal.finish(entry, input_journal.Status.RECEIVED, transcript=raw,
+                             language=(detected_language or language)[:16])
+        transcript = services.clean_text(raw, limit=600, required=True)
+        return JsonResponse(_submit_input(request.user, entry, transcript, language, detected_language))
 
 
 @require_POST

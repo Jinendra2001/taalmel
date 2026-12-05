@@ -126,3 +126,40 @@ class Proposal(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
     confirmed_data = models.JSONField(null=True, blank=True)
+
+
+class InputJournalEntry(models.Model):
+    class Source(models.TextChoices):
+        VOICE = "voice", "Voice"
+        TYPED = "typed", "Typed"
+
+    class Mode(models.TextChoices):
+        OPERATIONS = "operations", "Operations"
+        INSIGHTS = "insights", "Insights"
+
+    class Status(models.TextChoices):
+        RECEIVED = "received", "Received"
+        DRAFT = "draft", "Awaiting confirmation"
+        CONFIRMED = "confirmed", "Confirmed"
+        ANSWERED = "answered", "Answered"
+        CLARIFICATION = "clarification", "Needs clarification"
+        FAILED = "failed", "Processing failed"
+
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="input_journal")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    actor_role = models.CharField(max_length=12, choices=Membership.Role.choices)
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.SET_NULL)
+    proposal = models.OneToOneField(Proposal, null=True, blank=True, on_delete=models.SET_NULL)
+    source = models.CharField(max_length=8, choices=Source.choices)
+    mode = models.CharField(max_length=12, choices=Mode.choices)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.RECEIVED)
+    received_at = models.DateTimeField()
+    event_time = models.PositiveSmallIntegerField()
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+    transcript = models.TextField(blank=True)
+    english = models.TextField(blank=True)
+    language = models.CharField(max_length=16, blank=True)
+    summary = models.CharField(max_length=400, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["event", "-received_at", "-id"], name="journal_event_receipt_idx")]

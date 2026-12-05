@@ -5,7 +5,7 @@ from statistics import median
 from django.db import transaction
 from django.utils import timezone
 
-from .models import AuditEntry, BudgetEntry, ClientRelease, ClientRequest, Event, Membership, Proposal, Task
+from .models import AuditEntry, BudgetEntry, ClientRelease, ClientRequest, Event, InputJournalEntry, Membership, Proposal, Task
 
 
 class DomainError(Exception):
@@ -289,8 +289,9 @@ def snapshot(actor, event_id=None):
             portfolio_forecast = forecast if portfolio_event.pk == event.pk else projection(portfolio_event, portfolio_tasks)
             portfolio_summary = milestone_info(portfolio_event, primary_milestone(portfolio_tasks), portfolio_forecast)
             supervisor = portfolio_event.memberships.filter(role=Role.MANAGER).select_related("user").first()
-            result["events"].append({"id": portfolio_event.pk, "name": portfolio_event.name, "venue": portfolio_event.venue,
-                                     "manager": supervisor.user.get_full_name() if supervisor else "", **portfolio_summary})
+            result["events"].append({**portfolio_summary, "id": portfolio_event.pk,
+                                     "name": portfolio_event.name, "venue": portfolio_event.venue,
+                                     "manager": supervisor.user.get_full_name() if supervisor else ""})
     for task in tasks:
         if task.pk not in allowed_ids:
             continue
@@ -696,6 +697,9 @@ def confirm(actor, data):
             row.resolved_at = timezone.now()
             row.confirmed_data = proposal
             row.save(update_fields=["resolved_at", "confirmed_data"])
+            InputJournalEntry.objects.filter(proposal=row).update(
+                status=InputJournalEntry.Status.CONFIRMED, summary=message[:400], confirmed_at=row.resolved_at,
+            )
     updated = snapshot(actor, member.event_id)
     result = {"ok": True, "message": message, "snapshot": updated}
     if reply_language := row.data.get("_next_task_language"):

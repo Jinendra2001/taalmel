@@ -73,7 +73,11 @@ class OperationsTests(TestCase):
         self.sign_in("lead")
         self.assertEqual(self.post("confirm", proposal_id=proposal_id).status_code, 403)
         self.sign_in("owner")
-        self.assertEqual(len(self.get_snapshot()["events"]), 2)
+        portfolio = self.get_snapshot()["events"]
+        expo = Event.objects.get(name="Bharat Design Expo")
+        self.assertEqual([(row["id"], row["name"]) for row in portfolio],
+                         [(self.wedding.pk, self.wedding.name), (expo.pk, expo.name)])
+        self.assertEqual(self.client.get("/api/snapshot/", {"event_id": portfolio[1]["id"]}).status_code, 200)
         self.assertEqual(self.post("action", action="publish").status_code, 403)
         self.sign_in("client")
         current = self.get_snapshot()
