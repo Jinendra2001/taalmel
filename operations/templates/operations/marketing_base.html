@@ -9,6 +9,7 @@
     <title>{% block title %}Taalmel{% endblock %}</title>
     {% include 'operations/_favicon.html' %}
     <link rel="stylesheet" href="{% static 'operations/landing.css' %}">
+    {% block extra_head %}{% endblock %}
 </head>
 <body>
     <a class="skip-link" href="#content">Skip to content</a>
@@ -24,7 +25,7 @@
                 <a href="{% url 'founder' %}"{% if page_key == 'founder' %} aria-current="page"{% endif %}>About Jai</a>
                 <a href="{% url 'contact' %}"{% if page_key == 'contact' %} aria-current="page"{% endif %}>Contact</a>
             </nav>
-            <a class="site-button header-demo" href="{% url 'workspace' %}">Open prototype</a>
+            <a class="site-button header-demo" href="{% url 'demo' %}">Try the demo</a>
         </div>
     </header>
 
@@ -38,7 +39,6 @@
             <span>Taalmel<span class="mark-dot">.</span></span>
         </a>
         <p>Everyone speaks. Everything connects.</p>
-        <a href="{% url 'login' %}">Sign in</a>
     </footer>
 </body>
 </html>

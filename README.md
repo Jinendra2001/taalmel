@@ -4,9 +4,11 @@
 
 Taalmel is a voice-first operations desk for on-ground teams in India. Crew members report progress, timing or problems as they work. Team leads coordinate handoffs, managers see how changes affect the schedule, business owners follow several events, and clients see the milestone updates their planner publishes. The browser prototype uses a synthetic sangeet and exhibition. All demo names, dates, schedule figures and budget amounts are illustrative.
 
-## Hosted demo sign-in
+## Hosted prototype
 
-Open the [Taalmel sign-in page](https://taalmel.onrender.com/login/). The six demo accounts are `worker` (Aman Shah), `photo` (Ishaan Verma), `lead` (Neha Kapoor), `manager` (Riya Sharma), `owner` (Arjun Rao) and `client` (Anaya Mehta). They share the hosted demo password that the repository owner can find as `TAALMEL_DEMO_PASSWORD` in the [Render service environment](https://dashboard.render.com/web/srv-dc59q0uc6qcc73899vcg/env). Use `manager` for operational admin actions. The prototype uses pre-created role accounts and has no public signup.
+Open the [public trial](https://taalmel.onrender.com/demo/) and choose Worker, Boss, or Client. Each browser trial has its own synthetic event and two voice or typed conversation turns shared across its roles. You can still browse and confirm a pending draft after using both turns.
+
+Use the [private workspace sign-in](https://taalmel.onrender.com/login/) for the full walkthrough. The six fixture accounts are `worker` (Aman Shah), `photo` (Ishaan Verma), `lead` (Neha Kapoor), `manager` (Riya Sharma), `owner` (Arjun Rao) and `client` (Anaya Mehta). Find the hosted fixture password as `TAALMEL_DEMO_PASSWORD` in the [Render service environment](https://dashboard.render.com/web/srv-dc59q0uc6qcc73899vcg/env). Use `manager` for operational admin actions. See the [product log](PRODUCT_LOG.md) for decisions and next steps.
 
 ## Run locally
 
@@ -54,7 +56,7 @@ The manager can also use **Resources** to record a spend commitment and mark a r
 
 1. Create a **Blueprint** in Render from the private repository and grant Render access to that repository if prompted. [`render.yaml`](render.yaml) defines a free web service and a free PostgreSQL database in Singapore, with the database connection supplied to the web service.
 2. The build installs dependencies and collects static assets. [`start.sh`](start.sh) applies migrations, seeds the synthetic fixture when enabled, and starts Gunicorn. A restart preserves existing fixture state on the database. Render checks `/health/`, which tests whether the application can query the database.
-3. Find `TAALMEL_DEMO_PASSWORD` in the Render service’s **Environment** settings. The Blueprint generates it for the synthetic role accounts. Set `SARVAM_API_KEY` in the same settings to enable server speech, and redeploy following any environment change. Open the service’s HTTPS URL and sign in with the fixture username and hosted password.
+3. Find `TAALMEL_DEMO_PASSWORD` in the Render service’s **Environment** settings. The Blueprint generates it for the private fixture accounts. Set `SARVAM_API_KEY` in the same settings to enable server speech, and redeploy following any environment change. Open the service’s HTTPS URL for the product site, `/demo/` for the public trial, or `/login/` for the private fixture accounts.
 
 Treat this as a hosted synthetic demo. Check the free service and database terms in Render before relying on the link for a scheduled event. Allow time for the service to start before the demo.
 

@@ -1,16 +1,16 @@
 {% extends "operations/marketing_base.html" %}
 {% load static %}
 {% block title %}Taalmel · A live plan for work on the ground{% endblock %}
-{% block description %}Taalmel turns spoken crew updates into confirmed tasks, schedule forecasts, and approved client updates.{% endblock %}
+{% block description %}Taalmel connects spoken crew updates, task handoffs, schedule forecasts, and approved client updates in one event plan.{% endblock %}
 
 {% block content %}
 <section class="site-wrap product-hero" aria-labelledby="hero-title">
     <div class="hero-text">
         <p class="section-id">Ground operations <span aria-hidden="true">/</span> India</p>
         <h1 id="hero-title">A live plan for work on <span>the ground.</span></h1>
-        <p class="intro-copy">Say what changed. Taalmel helps crews confirm the update, shows managers which handoffs are affected, and gives clients a plan they can act on.</p>
+        <p class="intro-copy">Say what changed. See what’s done, what’s waiting, and which handoff decides the schedule. Give clients the updates they need to make their next decision.</p>
         <div class="page-actions">
-            <a class="site-button site-button-dark" href="{% url 'workspace' %}">Open prototype</a>
+            <a class="site-button site-button-dark" href="{% url 'demo' %}">Try the demo</a>
             <a class="text-link" href="{% url 'idea' %}">Read the idea</a>
         </div>
     </div>
@@ -79,9 +79,9 @@
         <h2 id="rollout-heading">From the first report to the next handoff.</h2>
     </div>
     <ol class="workflow-list">
-        <li><h3>Speak and confirm</h3><p>Report progress, an estimate, or a blocker. Review what Taalmel heard and correct it before saving. Spoken replies are available in Hindi, Bengali, and English.</p></li>
-        <li><h3>Follow the schedule</h3><p>See who’s waiting, which milestone is at risk, and how a change to one task affects the rest of the plan.</p></li>
-        <li><h3>Share what’s agreed</h3><p>Publish the confirmed milestone and next check-in so the client has a clear time and one place to ask for a change.</p></li>
+        <li><h3>Speak and confirm</h3><p>Report progress, a new ETA, or a blocker. Taalmel extracts the task and proposed change so the crew member can check them before saving. With speech services enabled, the workspace can read replies aloud in Hindi, Bengali, and English.</p></li>
+        <li><h3>Follow the handoffs</h3><p>Confirmed updates feed the event plan. See who’s waiting, which milestone is at risk, and how a change to one task shifts the work that comes after it.</p></li>
+        <li><h3>Share what’s agreed</h3><p>The planner publishes the next milestone and check-in. The client sees that update and has a place to ask a question or request a change.</p></li>
     </ol>
 </section>
 
@@ -89,11 +89,11 @@
     <header class="product-insights-heading">
         <p class="section-id">Activity &amp; analytics</p>
         <h2 id="product-insights-heading">See what was said. Know what it changes.</h2>
-        <p>Each submitted update has a receipt time, a person, and a review status. Leaders can trace schedule changes back to the report and ask for a view built from the event’s recorded data.</p>
+        <p>Taalmel saves the transcript of a submitted voice clip or the text someone sends, along with who sent it, when it arrived, and what happened next. Owners and managers can trace a confirmed change back to its report.</p>
     </header>
     <div class="product-evidence">
         <article class="evidence-panel">
-            <header><h3>Input log</h3><span>Mehta Sangeet · Example</span></header>
+            <header><h3>Input log</h3><span>Mehta Sangeet · Sample data</span></header>
             <div class="evidence-inner">
                 <p class="micro-label">Event clock <time datetime="17:43">17:43 IST</time></p>
                 <p class="evidence-person"><strong>Aman Shah</strong> <span>Transport</span></p>
@@ -106,13 +106,13 @@
                     <a href="{% static 'operations/demo-voice-receipt.jpg' %}" aria-label="Open the full-size input log screenshot">
                         <img src="{% static 'operations/demo-voice-receipt.jpg' %}" width="987" height="227" loading="lazy" alt="Aman Shah’s confirmed demo voice update. The server receipt and confirmation are shown separately from the 17:43 event clock.">
                     </a>
-                    <figcaption class="sheet-note">Captured from the prototype with sample data. Open to read the receipt and confirmation times.</figcaption>
+                    <figcaption class="sheet-note">Open the prototype screenshot to see when the server received the report and when Aman confirmed it. The event clock is shown separately.</figcaption>
                 </figure>
             </div>
-            <a class="text-link evidence-link" href="{% url 'workspace' %}?view=input-log">Open the input log</a>
+            <a class="text-link evidence-link" href="{% url 'demo' %}">Try a crew report in the demo</a>
         </article>
         <article class="evidence-panel">
-            <header><h3>Event analytics</h3><span>Mehta Sangeet · Example</span></header>
+            <header><h3>Event analytics</h3><span>Mehta Sangeet · Sample data</span></header>
             <div class="evidence-inner">
                 <dl class="evidence-metrics">
                     <div><dt>Done</dt><dd>1</dd></div>
@@ -141,18 +141,22 @@
                     </table>
                 </fieldset>
                 <details class="evidence-question">
-                    <summary>Ask AI · How could we finish sooner?</summary>
+                    <summary>Ask about the plan · How could we finish sooner?</summary>
                     <p>A five-minute portrait session brings the projected entrance from <strong>18:25</strong> to <strong>18:20</strong> in this scenario. The manager can review the estimate before making a schedule change.</p>
                 </details>
-                <p class="sheet-note">Ask for a chart, a timetable, or a bottleneck explanation. Clients can explore the information their planner has published.</p>
+                <p class="sheet-note">Try built-in questions about progress, the timetable, and the current bottleneck. Clients can ask about published updates and their own requests.</p>
             </div>
-            <a class="text-link evidence-link" href="{% url 'workspace' %}?view=analytics">Open event analytics</a>
+            <a class="text-link evidence-link" href="{% url 'demo' %}">Explore the business owner demo</a>
         </article>
+    </div>
+    <div class="insights-explainer">
+        <h3>What AI does with your words</h3>
+        <p>Crews can report in their own words. The workspace can use AI to pick out the task and timing for review, or turn a planner’s question into a chart, timetable, or what-if. Confirmed records and task dependencies determine the numbers, so the planner can see what the answer is based on.</p>
     </div>
 </section>
 
 <div class="site-wrap product-break">
-    <p>Taalmel starts with weddings and live events, where every handoff counts.</p>
+    <p>Taalmel starts with weddings and live events. The same coordination problem shows up wherever one crew’s work depends on another’s.</p>
     <a class="text-link" href="{% url 'contact' %}">Talk about your crew</a>
 </div>
 {% endblock %}

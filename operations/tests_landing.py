@@ -28,11 +28,13 @@ class LandingRoutesTests(TestCase):
                 self.assertEqual(response.context["page_key"], name)
                 for destination in pages:
                     self.assertContains(response, f'href="{reverse(destination)}"')
+                self.assertContains(response, f'href="{reverse("demo")}"')
+                self.assertNotContains(response, f'href="{reverse("login")}"')
 
-    def test_signed_in_visitor_can_open_product_page(self):
+    def test_home_stays_public_for_signed_in_visitors(self):
         self.client.force_login(self.user)
 
-        response = self.client.get(reverse("product"))
+        response = self.client.get(reverse("home"))
 
         self.assertTemplateUsed(response, "operations/landing.html")
         self.assertEqual(response.status_code, 200)
@@ -64,11 +66,11 @@ class LandingRoutesTests(TestCase):
         self.assertTemplateUsed(response, "operations/app.html")
         self.assertIn("no-store", response.headers["Cache-Control"])
 
-    def test_direct_sign_in_still_opens_the_workspace_at_home(self):
+    def test_direct_sign_in_opens_private_workspace(self):
         response = self.client.post(reverse("login"), {
             "username": self.user.username, "password": "example-password",
         }, follow=True)
 
-        self.assertRedirects(response, reverse("home"))
+        self.assertRedirects(response, reverse("workspace"))
         self.assertTemplateUsed(response, "operations/app.html")
         self.assertIn("no-store", response.headers["Cache-Control"])
