@@ -1,4 +1,5 @@
 import { BrowserRecorder, clipFilename, microphoneAvailability } from "./media.js";
+import { analyticsMarkup, journalMarkup } from "./insights.js";
 
 const byId = id => document.getElementById(id);
 const dashboard = byId("dashboard");
@@ -16,11 +17,11 @@ const names = {
     owner: "Business owner", client: "Client",
 };
 const menus = {
-    manager: [["overview", "Overview", "◫"], ["schedule", "Schedule", "≡"], ["requests", "Requests", "✎"], ["resources", "Resources", "▤"], ["activity", "Activity", "·"]],
+    manager: [["overview", "Overview", "◫"], ["analytics", "Analytics", "▥"], ["schedule", "Schedule", "≡"], ["input-log", "Input log", "◷"], ["requests", "Requests", "✎"], ["resources", "Resources", "▤"], ["activity", "Activity", "·"]],
     lead: [["overview", "Team board", "◫"], ["activity", "Activity", "·"]],
     worker: [["overview", "My tasks", "☑"], ["activity", "Activity", "·"]],
-    owner: [["overview", "Event portfolio", "◫"], ["schedule", "Schedule", "≡"], ["resources", "Resources", "▤"]],
-    client: [["overview", "Event update", "◫"], ["requests", "My requests", "✎"]],
+    owner: [["overview", "Event portfolio", "◫"], ["analytics", "Analytics", "▥"], ["input-log", "Input log", "◷"], ["schedule", "Schedule", "≡"], ["resources", "Resources", "▤"]],
+    client: [["overview", "Event update", "◫"], ["analytics", "Event insights", "▥"], ["requests", "My requests", "✎"]],
 };
 const statusLabels = {
     DONE: ["Complete", "good"], READY: ["Ready", "good"], IN_PROGRESS: ["In progress", "live"],
@@ -28,6 +29,7 @@ const statusLabels = {
     AT_RISK: ["At risk", "warn"], ON_TRACK: ["On track", "good"], OVERDUE: ["Overdue", "danger"],
     UNKNOWN: ["Unverified", ""], RESOLVED: ["Resolved", "good"], OPEN: ["Needs review", "warn"],
     CHECKED_OUT: ["Checked out", "live"], RETURNED: ["Returned", "good"],
+    PUBLISHED: ["Published", "good"], NEXT_CHECK_IN: ["Next check-in", "live"],
 };
 const intentLabels = {
     ack: "Acknowledge task", start: "Start task", done: "Complete task", complete: "Complete task",
@@ -35,10 +37,18 @@ const intentLabels = {
     block: "Report blocker", clear_block: "Clear blocker", assign: "Assign task", help: "Request help",
     client_request: "Send change request", request: "Send change request", what_if: "Preview a schedule change",
 };
+const pageParams = new URLSearchParams(window.location.search);
+const linkedEvent = pageParams.get("event_id");
 const actionState = {
-    snapshot: null, view: "overview", event: null, signature: "",
+    snapshot: null, view: pageParams.get("view") || "overview",
+    event: /^[1-9][0-9]*$/.test(linkedEvent ?? "") ? linkedEvent : null, signature: "",
     response: "", responseLanguage: "", scenario: null, audioUrl: null, playbackVersion: 0, submitting: false,
 };
+let insights = { ask: false };
+let journal = { entries: [] };
+let workspaceScope;
+let voiceContextVersion = 0;
+let lastDashboardMarkup;
 let noticeTimer;
 let dialogSubmit;
 let activeVoiceProposal;
@@ -110,6 +120,105 @@ function availableEventId() {
     return actionState.event ?? actionState.snapshot?.event?.id;
 }
 
+function askingInsights() {
+    return actionState.view === "analytics" && insights.ask;
+}
+
+function saveViewLink() {
+    const url = new URL(window.location.href);
+    if (actionState.view === "overview") url.searchParams.delete("view");
+    else url.searchParams.set("view", actionState.view);
+    if (actionState.event) url.searchParams.set("event_id", actionState.event);
+    window.history.replaceState(null, "", url);
+}
+
+function resetVoiceContext() {
+    voiceContextVersion += 1;
+    recorder.cancel();
+    haltPlayback();
+    textEntry.value = "";
+    taskSelect.value = "";
+    byId("voice-result").hidden = true;
+    actionState.response = "";
+    const unavailable = microphoneAvailability();
+    voiceStatus(unavailable || "Record a clip up to 20 seconds.", Boolean(unavailable));
+}
+
+function refreshWorkspaceScope(data) {
+    const scope = `${data.user?.username}:${data.role}:${data.event.id}`;
+    if (scope === workspaceScope) return;
+    workspaceScope = scope;
+    insights = { ask: false };
+    journal = { entries: [] };
+    lastDashboardMarkup = null;
+    resetVoiceContext();
+}
+
+function analyticsKey(data) {
+    return data.role === "client"
+        ? JSON.stringify([data.client_release, data.requests])
+        : String(data.revision ?? data.event.revision ?? data.event.clock);
+}
+
+async function refreshInsights(data, { force = false } = {}) {
+    const state = insights;
+    const key = analyticsKey(data);
+    if (state.loading || (!force && state.key === key && state.data && !state.error)) return;
+    if (!force && state.error && Date.now() - state.attempted < 8000) return;
+    state.loading = true;
+    state.attempted = Date.now();
+    try {
+        state.data = await api(`/api/insights/?event_id=${encodeURIComponent(data.event.id)}`);
+        state.key = key;
+        state.error = "";
+    } catch (error) {
+        state.error = error.message;
+    } finally {
+        state.loading = false;
+        if (state === insights && actionState.view === "analytics") renderDashboard(actionState.snapshot);
+    }
+}
+
+async function refreshJournal(data, { older = false, force = false } = {}) {
+    const state = journal;
+    if (state.loading || (older && !state.next)) return;
+    if (!force && !older && Date.now() - (state.attempted ?? 0) < 8000) return;
+    state.loading = true;
+    if (!older) state.attempted = Date.now();
+    try {
+        const query = new URLSearchParams({ event_id: data.event.id });
+        if (state.source) query.set("source", state.source);
+        if (older) query.set("before", state.next);
+        const feed = await api(`/api/activity/?${query}`);
+        const page = list(feed.entries);
+        const loaded = new Set(state.entries.map(entry => entry.id));
+        if (older) {
+            state.entries.push(...page.filter(entry => !loaded.has(entry.id)));
+            state.next = feed.next_before;
+            state.paged = true;
+        } else if (state.paged && page.some(entry => loaded.has(entry.id))) {
+            const incoming = new Set(page.map(entry => entry.id));
+            state.entries = [...page, ...state.entries.filter(entry => !incoming.has(entry.id))];
+        } else {
+            state.entries = page;
+            state.next = feed.next_before;
+            state.paged = false;
+        }
+        state.loaded = true;
+        state.error = "";
+    } catch (error) {
+        state.error = error.message;
+    } finally {
+        state.loading = false;
+        if (state === journal && actionState.view === "input-log") renderDashboard(actionState.snapshot);
+    }
+}
+
+function refreshDashboardData(data) {
+    if (actionState.view === "analytics") void refreshInsights(data);
+    if (actionState.view === "input-log") void refreshJournal(data);
+}
+
 function requestKey() {
     return window.crypto?.randomUUID?.()
         ?? `taalmel-${Date.now()}-${Array.from(window.crypto.getRandomValues(new Uint32Array(2))).join("-")}`;
@@ -162,6 +271,7 @@ async function refresh({ force = false } = {}) {
             actionState.signature = signature;
             render(snapshot);
         }
+        refreshDashboardData(snapshot);
         renderSync("Live", "live");
         if (["worker", "lead"].includes(snapshot.role)) await replayPending(snapshot);
     } catch (error) {
@@ -176,9 +286,13 @@ async function refresh({ force = false } = {}) {
 }
 
 function renderNav(role) {
-    byId("nav").innerHTML = (menus[role] ?? menus.worker).map(([view, text, icon]) =>
+    const nav = byId("nav");
+    const key = `${role}:${actionState.view}`;
+    if (nav.dataset.rendered === key) return;
+    nav.innerHTML = (menus[role] ?? menus.worker).map(([view, text, icon]) =>
         `<button class="nav-button" type="button" data-view="${view}"${view === actionState.view ? ' aria-current="page"' : ""}>
         <span class="nav-icon" aria-hidden="true">${icon}</span>${esc(text)}</button>`).join("");
+    nav.dataset.rendered = key;
 }
 
 function forecastCard(data) {
@@ -374,6 +488,9 @@ function clientRelease(data) {
 }
 
 function dashboardMarkup(data) {
+    const helpers = { esc, list, chip, clock, card, empty, button };
+    if (actionState.view === "analytics") return analyticsMarkup(insights, helpers, { ask: insights.ask, role: data.role });
+    if (actionState.view === "input-log") return journalMarkup(journal, helpers);
     if (actionState.view === "activity") return activityCard(data);
     if (actionState.view === "requests") return requestsCard(data);
     if (actionState.view === "resources") return resourceCards(data);
@@ -393,6 +510,29 @@ function dashboardMarkup(data) {
     return forecastCard(data) + metrics(data) + order.map(section => sections[section]).join("");
 }
 
+function renderDashboard(data) {
+    if (!data) return;
+    const markup = dashboardMarkup(data);
+    if (markup === lastDashboardMarkup) return;
+    const focused = document.activeElement;
+    const activeAction = dashboard.contains(focused) ? focused.dataset.action : null;
+    const activeId = focused?.dataset.id;
+    const openDetails = new Set([...dashboard.querySelectorAll("details[open][data-journal-detail]")]
+        .map(detail => detail.dataset.journalDetail));
+    dashboard.innerHTML = markup;
+    lastDashboardMarkup = markup;
+    if (openDetails.size) {
+        dashboard.querySelectorAll("details[data-journal-detail]").forEach(detail => {
+            detail.open = openDetails.has(detail.dataset.journalDetail);
+        });
+    }
+    if (activeAction) {
+        [...dashboard.querySelectorAll("button[data-action]")].find(button =>
+            button.dataset.action === activeAction && button.dataset.id === activeId
+        )?.focus({ preventScroll: true });
+    }
+}
+
 function preferenceKey(data) {
     return `taalmel-order:${data.user.username}:${data.event.id}`;
 }
@@ -407,6 +547,8 @@ function preference(data) {
 }
 
 function renderVoiceContext(data) {
+    const ask = askingInsights();
+    const hidden = actionState.view === "input-log" || (actionState.view === "analytics" && !ask);
     const current = taskSelect.value;
     const tasks = list(data.tasks);
     if (![...taskSelect.options].slice(1).every((option, index) => option.value === String(tasks[index]?.id))
@@ -415,24 +557,37 @@ function renderVoiceContext(data) {
             `<option value="${esc(task.id)}">${esc(task.title)}</option>`).join("");
         if ([...taskSelect.options].some(option => option.value === current)) taskSelect.value = current;
     }
-    byId("voice-task-field").hidden = data.role === "client" || !tasks.length;
-    const example = data.role === "worker" ? "Gaadi late hai. Couple shaam 6:10 tak lobby pahunch jayega."
+    byId("voice-task-field").hidden = ask || data.role === "client" || !tasks.length;
+    const example = ask ? ""
+        : data.role === "worker" ? "Gaadi late hai. Couple shaam 6:10 tak lobby pahunch jayega."
         : data.role === "client" ? "Stage ka design alag hai."
             : "Are we on schedule for the entrance?";
-    byId("voice-heading").textContent = data.role === "client" ? "Request a change" : "Voice desk";
-    byId("voice-copy").textContent = data.role === "client" ? "Your planner reviews each request." : "Ask what’s next or report a change.";
+    byId("voice-heading").textContent = ask ? "Ask AI" : data.role === "client" ? "Request a change" : "Voice desk";
+    byId("voice-copy").textContent = ask ? "Speak or type a question about this event."
+        : data.role === "client" ? "Your planner reviews each request." : "Ask what’s next or report a change.";
+    byId("voice-entry-label").textContent = ask ? "Your question" : "Type an update or question";
     byId("voice-example").textContent = `Try “${example}”`;
     byId("voice-example").dataset.example = example;
-    textEntry.placeholder = data.role === "client" ? "What would you like changed?" : "What changed, or what do you need to know?";
-    voicePanel.hidden = false;
+    byId("voice-example").hidden = !example;
+    textEntry.placeholder = ask ? data.role === "client" ? "When is the next check-in?" : "Which tasks are holding up the milestone?"
+        : data.role === "client" ? "What would you like changed?" : "What changed, or what do you need to know?";
+    voicePanel.hidden = hidden;
+    voicePanel.parentElement.classList.toggle("voice-hidden", hidden);
+    voicePanel.parentElement.classList.toggle("insight-asking", ask);
     setRecordControl(recorder.state);
     if (!actionState.submitting && recorder.state === "idle" && !hasVoiceRecognition()) {
-        voiceStatus("Speech recognition needs a server key. Typed updates are available.", false);
+        voiceStatus(ask ? "Microphone transcription is unavailable here. Type your question below."
+            : "Speech recognition needs a server key. Typed updates are available.");
     }
 }
 
 function render(data) {
     if (!data.role || !data.event) throw new Error("No event is available for your account.");
+    refreshWorkspaceScope(data);
+    if (!(menus[data.role] ?? menus.worker).some(([view]) => view === actionState.view)) {
+        actionState.view = "overview";
+        saveViewLink();
+    }
     document.body.className = `app-body role-${data.role}`;
     const profileName = data.user?.name ?? data.user?.username ?? names[data.role];
     byId("profile-name").textContent = profileName;
@@ -447,10 +602,10 @@ function render(data) {
         : viewName;
     const meta = [data.event.venue, formatDate(data.event.date)].filter(Boolean).join(" · ");
     byId("page-header").innerHTML = `<div><h1>${esc(heading)}</h1>${meta ? `<p>${esc(meta)}</p>` : ""}</div>
-        ${data.role === "manager" ? `<div class="inline-actions">
+        ${data.role === "manager" && !["analytics", "input-log"].includes(actionState.view) ? `<div class="inline-actions">
             ${actionState.view === "overview" ? button("Arrange overview", "arrange") : ""}
             ${button("Ask or report", "voice-focus", "", { primary: true, small: false })}</div>` : ""}`;
-    dashboard.innerHTML = dashboardMarkup(data);
+    renderDashboard(data);
     renderVoiceContext(data);
     document.title = `${heading} · Taalmel`;
 }
@@ -477,7 +632,8 @@ function setRecordControl(state) {
 }
 
 function currentVoiceContext() {
-    return { event_id: availableEventId(), task_id: taskSelect.value || null, language: language.value };
+    const context = { event_id: availableEventId(), task_id: taskSelect.value || null, language: language.value };
+    return askingInsights() ? { ...context, task_id: null, mode: "insights" } : context;
 }
 
 function applyResponse(response) {
@@ -486,6 +642,7 @@ function applyResponse(response) {
         actionState.snapshot = snapshot;
         actionState.signature = JSON.stringify(snapshot);
         render(snapshot);
+        refreshDashboardData(snapshot);
     }
     if (response.message) notice(response.message);
 }
@@ -585,7 +742,18 @@ function showResult(message, speak = false, locale = language.value) {
 
 function receiveUpdate(result) {
     applyResponse(result);
-    if (result.proposal) {
+    if (result.insight && askingInsights()) {
+        insights.report = {
+            detail: result.insight,
+            answer: result.answer,
+            question: result.transcript,
+            locale: result.language ?? language.value,
+            asOf: result.insight.event_clock ?? insights.data?.event?.clock ?? actionState.snapshot.event.clock,
+        };
+        byId("voice-result").hidden = true;
+        renderDashboard(actionState.snapshot);
+        voiceStatus("Answer ready in Analytics.");
+    } else if (result.proposal) {
         proposalReview(result);
         voiceStatus("Review the draft before saving.");
     } else if (result.clarification) {
@@ -603,14 +771,23 @@ function receiveUpdate(result) {
 
 async function sendUpdate(path, payload, message) {
     if (actionState.submitting) return;
+    const context = payload instanceof FormData ? Object.fromEntries(payload) : payload;
+    const mode = context.mode;
+    const requestEvent = String(context.event_id ?? availableEventId());
+    const version = voiceContextVersion;
+    const appliesHere = () => requestEvent === String(availableEventId())
+        && (mode !== "insights" || (version === voiceContextVersion && askingInsights()));
     actionState.submitting = true;
     byId("send-text").disabled = true;
     setRecordControl(recorder.state);
     voiceStatus(message);
     try {
-        receiveUpdate(await api(path, payload));
+        const result = await api(path, payload);
+        if (!appliesHere()) return false;
+        receiveUpdate(result);
         return true;
     } catch (error) {
+        if (!appliesHere()) return false;
         voiceStatus(error.message === "Failed to fetch" ? "Connection lost. Your update hasn’t been saved. Retry when you’re online." : error.message, true);
         return false;
     } finally {
@@ -629,7 +806,7 @@ const recorder = new BrowserRecorder({
         for (const [name, value] of Object.entries(recordingContext ?? currentVoiceContext())) {
             if (value != null) payload.append(name, value);
         }
-        void sendUpdate("/api/voice/", payload, "Listening to your update…");
+        void sendUpdate("/api/voice/", payload, payload.get("mode") === "insights" ? "Listening to your question…" : "Listening to your update…");
     },
 });
 
@@ -879,6 +1056,26 @@ const actionHandlers = {
     "close-dialog": closeDialog,
     "voice-focus": focusVoice,
     "read-reply": () => speak(actionState.response, actionState.responseLanguage),
+    "read-insight": () => speak(insights.report?.answer, insights.report?.locale),
+    "insight-mode": (id, data) => {
+        if (!data || actionState.view !== "analytics" || insights.ask === (id === "ask")) return;
+        resetVoiceContext();
+        insights.ask = id === "ask";
+        render(data);
+    },
+    "insight-prompt": prompt => {
+        if (!askingInsights()) return;
+        return sendUpdate("/api/propose/", { ...currentVoiceContext(), text: prompt }, "Checking the event data…");
+    },
+    "insight-reload": (_, data) => refreshInsights(data, { force: true }),
+    "journal-reload": (_, data) => refreshJournal(data, { force: true }),
+    "journal-more": (_, data) => refreshJournal(data, { older: true }),
+    "journal-filter": (source, data) => {
+        if ((journal.source ?? "") === source) return;
+        journal = { source, entries: [] };
+        renderDashboard(data);
+        return refreshJournal(data);
+    },
     "read-draft": () => {
         if (!activeVoiceProposal) return;
         const editedFields = Object.fromEntries(new FormData(byId("review-form")));
@@ -948,10 +1145,18 @@ const actionHandlers = {
     "dismiss-preview": (_, data) => { actionState.scenario = null; render(data); },
     publish: (_, data) => publicationDialog(data),
     "open-event": async id => {
-        recorder.cancel();
+        resetVoiceContext();
+        insights = { ask: false };
+        journal = { entries: [] };
+        lastDashboardMarkup = null;
         actionState.scenario = null;
         actionState.event = Number(id);
         actionState.view = "schedule";
+        actionState.snapshot = null;
+        actionState.signature = "";
+        saveViewLink();
+        dashboard.innerHTML = card("Loading event", empty("Opening the selected workspace…"));
+        voicePanel.hidden = true;
         await refresh({ force: true });
     },
     "return-asset": id => reviewAction("asset_return", { asset_id: id }, {
@@ -983,8 +1188,13 @@ document.addEventListener("click", async event => {
     if (!trigger) return;
     const data = actionState.snapshot;
     if (trigger.dataset.view && data) {
-        actionState.view = trigger.dataset.view;
+        const next = trigger.dataset.view;
+        if (!(menus[data.role] ?? menus.worker).some(([view]) => next === view)) return;
+        if (next !== actionState.view && (askingInsights() || (next === "analytics" && insights.ask))) resetVoiceContext();
+        actionState.view = next;
+        saveViewLink();
         render(data);
+        refreshDashboardData(data);
         const active = byId("nav").querySelector('[aria-current="page"]');
         active?.focus();
         return;
@@ -1045,7 +1255,8 @@ byId("voice-form").addEventListener("submit", async event => {
         voiceStatus("Type a short update or question first.", true);
         return;
     }
-    const sent = await sendUpdate("/api/propose/", { ...currentVoiceContext(), text }, "Preparing your update…");
+    const sent = await sendUpdate("/api/propose/", { ...currentVoiceContext(), text },
+        askingInsights() ? "Checking the event data…" : "Preparing your update…");
     if (sent && textEntry.value.trim() === text) textEntry.value = "";
 });
 

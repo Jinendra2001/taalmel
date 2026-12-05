@@ -8,6 +8,7 @@
     {% include 'operations/_favicon.html' %}
     <title>Taalmel · Event operations</title>
     <link rel="stylesheet" href="{% static 'operations/taalmel.css' %}">
+    <link rel="stylesheet" href="{% static 'operations/insights.css' %}">
     <script type="module" src="{% static 'operations/app.js' %}"></script>
 </head>
 <body class="app-body">
@@ -66,7 +67,7 @@
                     </div>
                     <form id="voice-form" class="voice-form">
                         {% csrf_token %}
-                        <label class="field" for="voice-text"><span>Type an update or question</span></label>
+                        <label class="field" for="voice-text"><span id="voice-entry-label">Type an update or question</span></label>
                         <div class="voice-entry"><textarea id="voice-text" rows="2" maxlength="600" placeholder="What’s holding up the entrance?"></textarea>
                             <button type="submit" class="button button-secondary" id="send-text">Send</button></div>
                     </form>
