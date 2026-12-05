@@ -1,4 +1,5 @@
 {% extends "operations/marketing_base.html" %}
+{% load static %}
 {% block title %}Taalmel · A live plan for work on the ground{% endblock %}
 {% block description %}Taalmel turns spoken crew updates into confirmed tasks, schedule forecasts, and approved client updates.{% endblock %}
 
@@ -82,6 +83,72 @@
         <li><h3>Follow the schedule</h3><p>See who’s waiting, which milestone is at risk, and how a change to one task affects the rest of the plan.</p></li>
         <li><h3>Share what’s agreed</h3><p>Publish the confirmed milestone and next check-in so the client has a clear time and one place to ask for a change.</p></li>
     </ol>
+</section>
+
+<section class="site-wrap product-insights" aria-labelledby="product-insights-heading">
+    <header class="product-insights-heading">
+        <p class="section-id">Activity &amp; analytics</p>
+        <h2 id="product-insights-heading">See what was said. Know what it changes.</h2>
+        <p>Each submitted update has a receipt time, a person, and a review status. Leaders can trace schedule changes back to the report and ask for a view built from the event’s recorded data.</p>
+    </header>
+    <div class="product-evidence">
+        <article class="evidence-panel">
+            <header><h3>Input log</h3><span>Mehta Sangeet · Example</span></header>
+            <div class="evidence-inner">
+                <p class="micro-label">Event clock <time datetime="17:43">17:43 IST</time></p>
+                <p class="evidence-person"><strong>Aman Shah</strong> <span>Transport</span></p>
+                <blockquote>“Transport handover expected at 18:10.”</blockquote>
+                <dl class="sheet-rows">
+                    <div><dt>Task</dt><dd>Transport handover</dd></div>
+                    <div><dt>Confirmed finish estimate</dt><dd>18:10 IST</dd></div>
+                </dl>
+                <figure class="evidence-capture">
+                    <a href="{% static 'operations/demo-voice-receipt.jpg' %}" aria-label="Open the full-size input log screenshot">
+                        <img src="{% static 'operations/demo-voice-receipt.jpg' %}" width="987" height="227" loading="lazy" alt="Aman Shah’s confirmed demo voice update. The server receipt and confirmation are shown separately from the 17:43 event clock.">
+                    </a>
+                    <figcaption class="sheet-note">Captured from the prototype with sample data. Open to read the receipt and confirmation times.</figcaption>
+                </figure>
+            </div>
+            <a class="text-link evidence-link" href="{% url 'workspace' %}?view=input-log">Open the input log</a>
+        </article>
+        <article class="evidence-panel">
+            <header><h3>Event analytics</h3><span>Mehta Sangeet · Example</span></header>
+            <div class="evidence-inner">
+                <dl class="evidence-metrics">
+                    <div><dt>Done</dt><dd>1</dd></div>
+                    <div><dt>Remaining</dt><dd>3</dd></div>
+                    <div><dt>Waiting</dt><dd>2</dd></div>
+                </dl>
+                <p class="evidence-person"><strong>Current bottleneck</strong> <span>Transport handover</span></p>
+                <fieldset class="evidence-views">
+                    <legend class="micro-label">Explore the 17:43 snapshot</legend>
+                    <input type="radio" name="evidence-view" id="evidence-chart" checked>
+                    <label for="evidence-chart">Team progress</label>
+                    <input type="radio" name="evidence-view" id="evidence-timetable">
+                    <label for="evidence-timetable">Timetable</label>
+                    <ul class="evidence-chart" aria-label="Tasks completed by team">
+                        <li><span>Transport</span><meter min="0" max="1" value="0" aria-label="Transport completion"></meter><span>0 / 1</span></li>
+                        <li><span>Photography</span><meter min="0" max="1" value="0" aria-label="Photography completion"></meter><span>0 / 1</span></li>
+                        <li><span>Production</span><meter min="0" max="2" value="1" aria-label="Production completion"></meter><span>1 / 2</span></li>
+                    </ul>
+                    <table class="evidence-timetable">
+                        <thead><tr><th scope="col">Handoff</th><th scope="col">Forecast</th></tr></thead>
+                        <tbody>
+                            <tr><th scope="row">Transport handover</th><td>18:10</td></tr>
+                            <tr><th scope="row">Couple portraits</th><td>18:20</td></tr>
+                            <tr><th scope="row">Grand entrance</th><td>18:25</td></tr>
+                        </tbody>
+                    </table>
+                </fieldset>
+                <details class="evidence-question">
+                    <summary>Ask AI · How could we finish sooner?</summary>
+                    <p>A five-minute portrait session brings the projected entrance from <strong>18:25</strong> to <strong>18:20</strong> in this scenario. The manager can review the estimate before making a schedule change.</p>
+                </details>
+                <p class="sheet-note">Ask for a chart, a timetable, or a bottleneck explanation. Clients can explore the information their planner has published.</p>
+            </div>
+            <a class="text-link evidence-link" href="{% url 'workspace' %}?view=analytics">Open event analytics</a>
+        </article>
+    </div>
 </section>
 
 <div class="site-wrap product-break">
