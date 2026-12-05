@@ -1,0 +1,164 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f8f7f1">
+    <meta name="description" content="Taalmel brings crew voice updates, schedules and client communication into one workspace.">
+    <title>Taalmel · Keep the whole crew in sync</title>
+    <link rel="icon" type="image/png" href="{% static 'operations/landing-icon.png' %}">
+    <link rel="stylesheet" href="{% static 'operations/landing.css' %}">
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+        <div class="wrap nav-row">
+            <a class="wordmark" href="{% url 'home' %}" aria-label="Taalmel home">
+                <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>Taalmel<span class="brand-dot">.</span></span>
+            </a>
+            <nav aria-label="Main navigation">
+                <a href="#how-it-works">How it works</a>
+                <a href="#teams">Who it’s for</a>
+            </nav>
+            <a class="button button-outline nav-cta" href="{% url 'workspace' %}">Open demo</a>
+        </div>
+    </header>
+
+    <main id="main">
+        <section class="hero wrap" aria-labelledby="hero-heading">
+            <div class="hero-copy">
+                <p class="eyebrow">Voice-first coordination</p>
+                <h1 id="hero-heading">Keep the whole <em>crew in sync.</em></h1>
+                <p class="hero-description">Give an update by voice. Taalmel helps your crew confirm what changed, shows managers which handoffs are at risk, and keeps clients informed.</p>
+                <div class="hero-actions">
+                    <a class="button button-primary" href="{% url 'workspace' %}">Open demo</a>
+                    <a class="button button-text" href="#how-it-works">See how it works</a>
+                </div>
+                <p class="hero-languages"><span class="language-line" aria-hidden="true"></span>Spoken replies in Hindi, Bengali and English</p>
+            </div>
+            <figure class="hero-visual">
+                <img src="{% static 'operations/field-coordinator.webp' %}" alt="An event coordinator speaks into her phone while the crew prepares the venue" width="1448" height="1086" fetchpriority="high">
+                <figcaption class="voice-sample">
+                    <div class="voice-sample-top">
+                        <span class="sample-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+                        <div>
+                            <p class="sample-label">Voice update</p>
+                            <p class="sample-context">Transport · Mehta Sangeet</p>
+                        </div>
+                    </div>
+                    <p class="sample-quote">“The car’s running late. We’ll reach the lobby by 6:10.”</p>
+                    <div class="sample-footer">
+                        <span>Arrival estimate</span>
+                        <strong>18:10 <small>IST</small></strong>
+                    </div>
+                </figcaption>
+            </figure>
+        </section>
+
+        <section class="workflow" id="how-it-works" aria-labelledby="workflow-heading">
+            <div class="wrap workflow-grid">
+                <div class="workflow-copy">
+                    <p class="eyebrow">How it works</p>
+                    <h2 id="workflow-heading">One update. <em>A shared plan.</em></h2>
+                    <p>At the Mehta Sangeet, a late car puts portraits, the stage cue and the entrance on hold. Follow the update from the crew to the planner to the client.</p>
+                </div>
+
+                <fieldset class="scenario">
+                    <legend class="sr-only">Explore the Mehta Sangeet example</legend>
+                    <input type="radio" name="scenario" id="show-crew" checked>
+                    <label for="show-crew">Crew</label>
+                    <input type="radio" name="scenario" id="show-manager">
+                    <label for="show-manager">Manager</label>
+                    <input type="radio" name="scenario" id="show-client">
+                    <label for="show-client">Client</label>
+                    <div class="scenario-content">
+                        <article class="scenario-panel panel-crew" aria-labelledby="crew-heading">
+                            <div class="panel-heading">
+                                <div><p class="panel-kicker">Mehta Sangeet · Example</p><h3 id="crew-heading">Review a voice update</h3></div>
+                                <span class="chip chip-hold">Needs review</span>
+                            </div>
+                            <blockquote><span class="sr-only">Heard in Hindi</span><span lang="hi">गाड़ी लेट है। हम शाम 6:10 तक पहुँचेंगे।</span></blockquote>
+                            <dl class="task-detail">
+                                <div><dt>Task</dt><dd>Transport handover</dd></div>
+                                <div><dt>Expected finish</dt><dd>18:10 IST</dd></div>
+                            </dl>
+                            <p class="panel-note">Aman checks the draft and confirms the estimate before it reaches the team.</p>
+                        </article>
+                        <article class="scenario-panel panel-manager" aria-labelledby="manager-heading">
+                            <div class="panel-heading">
+                                <div><p class="panel-kicker">Mehta Sangeet · Example</p><h3 id="manager-heading">Follow the delay</h3></div>
+                                <span class="chip chip-hold">20 min late</span>
+                            </div>
+                            <dl class="task-detail">
+                                <div><dt>Grand entrance · Plan</dt><dd>18:05</dd></div>
+                                <div><dt>Live forecast</dt><dd>18:25 IST</dd></div>
+                            </dl>
+                            <ol class="handoffs" aria-label="Schedule dependencies">
+                                <li>Transport</li><li>Portraits</li><li>Stage cue</li>
+                            </ol>
+                            <p class="panel-note">Riya previews a shorter portrait session. It brings the entrance forecast to 18:20.</p>
+                        </article>
+                        <article class="scenario-panel panel-client" aria-labelledby="client-heading">
+                            <div class="panel-heading">
+                                <div><p class="panel-kicker">Mehta Sangeet · Example</p><h3 id="client-heading">See the approved plan</h3></div>
+                                <span class="chip chip-good">Published</span>
+                            </div>
+                            <dl class="task-detail">
+                                <div><dt>Grand entrance</dt><dd>18:20 IST</dd></div>
+                                <div><dt>Next check-in</dt><dd>18:00 IST</dd></div>
+                            </dl>
+                            <p class="panel-note">Anaya sees the time the planner shared. She can ask for a change and follow the reply in her own view.</p>
+                        </article>
+                    </div>
+                </fieldset>
+            </div>
+        </section>
+
+        <section class="teams wrap" id="teams" aria-labelledby="teams-heading">
+            <div class="team-intro">
+                <p class="eyebrow">Who it’s for</p>
+                <h2 id="teams-heading">Built for teams <em>on the ground.</em></h2>
+                <p>Start with live events. Bring the same way of working to any crew that has to hand work off on time.</p>
+            </div>
+            <div class="team-grid">
+                <article>
+                    <span class="team-index" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <h3>Crew &amp; team leads</h3>
+                    <p>See what you own, report a delay while you work, and know who’s waiting for your handoff.</p>
+                </article>
+                <article>
+                    <span class="team-index icon-plan" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <h3>Managers &amp; owners</h3>
+                    <p>See which teams need help, compare schedules, and use actual task timings to plan future events.</p>
+                </article>
+                <article>
+                    <span class="team-index icon-client" aria-hidden="true"><i></i><i></i><i></i></span>
+                    <h3>Clients</h3>
+                    <p>Know what’s been confirmed, when the next update is due, and where to send a request.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="closing" aria-labelledby="closing-heading">
+            <div class="wrap closing-inner">
+                <div>
+                    <h2 id="closing-heading">Everyone speaks. <em>Everything connects.</em></h2>
+                    <p>Explore the prototype through the crew, manager and client workspaces.</p>
+                </div>
+                <a class="button button-light" href="{% url 'workspace' %}">Open demo</a>
+            </div>
+        </section>
+    </main>
+
+    <footer class="wrap site-footer">
+        <a class="wordmark" href="{% url 'home' %}" aria-label="Taalmel home">
+            <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>Taalmel<span class="brand-dot">.</span></span>
+        </a>
+        <p>Voice-first coordination for on-ground teams.</p>
+        <a href="{% url 'login' %}">Sign in</a>
+    </footer>
+</body>
+</html>
