@@ -1,0 +1,44 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f4f2e9">
+    <meta name="description" content="{% block description %}Voice-first coordination for on-ground teams in India.{% endblock %}">
+    <title>{% block title %}Taalmel{% endblock %}</title>
+    <link rel="icon" type="image/png" href="{% static 'operations/landing-icon.png' %}">
+    <link rel="stylesheet" href="{% static 'operations/landing.css' %}">
+</head>
+<body>
+    <a class="skip-link" href="#content">Skip to content</a>
+    <header class="site-header">
+        <div class="site-wrap header-grid">
+            <a class="site-mark" href="{% url 'product' %}" aria-label="Taalmel home">
+                <span class="site-signal" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span>Taalmel<span class="mark-dot">.</span></span>
+            </a>
+            <nav class="site-nav" aria-label="Site pages">
+                <a href="{% url 'product' %}"{% if page_key == 'product' %} aria-current="page"{% endif %}>The app</a>
+                <a href="{% url 'idea' %}"{% if page_key == 'idea' %} aria-current="page"{% endif %}>The idea</a>
+                <a href="{% url 'founder' %}"{% if page_key == 'founder' %} aria-current="page"{% endif %}>About Jai</a>
+                <a href="{% url 'contact' %}"{% if page_key == 'contact' %} aria-current="page"{% endif %}>Contact</a>
+            </nav>
+            <a class="site-button header-demo" href="{% url 'workspace' %}">Open prototype</a>
+        </div>
+    </header>
+
+    <main id="content">
+        {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-wrap site-footer">
+        <a class="site-mark" href="{% url 'product' %}" aria-label="Taalmel home">
+            <span class="site-signal" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span>Taalmel<span class="mark-dot">.</span></span>
+        </a>
+        <p>Everyone speaks. Everything connects.</p>
+        <a href="{% url 'login' %}">Sign in</a>
+    </footer>
+</body>
+</html>

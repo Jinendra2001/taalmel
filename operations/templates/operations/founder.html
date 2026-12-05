@@ -1,0 +1,45 @@
+{% extends "operations/marketing_base.html" %}
+
+{% block title %}About Jai | Taalmel{% endblock %}
+{% block description %}Jinendra Jain on building the first version of Taalmel and what he wants to learn from event crews.{% endblock %}
+
+{% block content %}
+<article class="site-wrap" aria-labelledby="founder-heading">
+    <header class="editorial-lead">
+        <p class="section-id">About Jai</p>
+        <h1 id="founder-heading">I’m Jai. I’m building Taalmel.</h1>
+        <p class="intro-copy">I built the first version to follow one update all the way from a crew member’s phone to a planner’s decision.</p>
+    </header>
+
+    <div class="editorial-grid">
+        <aside class="editorial-side" aria-label="About the builder">
+            <p class="section-id">Builder</p>
+            <p><strong>Jinendra Jain</strong></p>
+            <p>Solo prototype</p>
+            <p><a href="{% url 'contact' %}">Get in touch</a></p>
+        </aside>
+
+        <div class="editorial-body">
+            <section class="editorial-entry" aria-labelledby="first-build-heading">
+                <h2 id="first-build-heading">Why I started with one handoff.</h2>
+                <p>I came to Taalmel through a challenge to build something voice-first for India. I started with a worker calling in a delay and worked through what the next crew, the planner, and the family each needed to know. That exercise became the wedding walkthrough.</p>
+            </section>
+
+            <section class="editorial-entry" aria-labelledby="voice-build-heading">
+                <h2 id="voice-build-heading">Voice was part of how I built it, too.</h2>
+                <p>I used Wispr Flow to think out loud about the workflow and give Codex feedback as I tested the screens. Speaking helped me capture why a screen felt wrong while the details were still fresh. I wanted that same ease for a crew member reporting a change mid-shift.</p>
+            </section>
+
+            <aside class="annotated-quote">
+                <p class="section-id">What I’d like to hear</p>
+                <p>Tell me about a time you had to change the order of an event on the floor. Who did you call first? Who still found out late?</p>
+            </aside>
+        </div>
+    </div>
+
+    <div class="footer-call">
+        <p>I’d like to hear from event planners and the people on their crews.</p>
+        <a href="{% url 'contact' %}">Connect with me</a>
+    </div>
+</article>
+{% endblock %}

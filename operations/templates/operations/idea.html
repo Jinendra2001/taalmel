@@ -1,0 +1,60 @@
+{% extends "operations/marketing_base.html" %}
+
+{% block title %}The idea | Taalmel{% endblock %}
+{% block description %}Why Taalmel started with a wedding handoff and what the crew needs from voice-first coordination.{% endblock %}
+
+{% block content %}
+<article class="site-wrap" aria-labelledby="idea-heading">
+    <header class="editorial-lead">
+        <p class="section-id">The idea</p>
+        <h1 id="idea-heading">What happens after someone calls in a delay?</h1>
+        <p class="intro-copy">A radio call can reach a whole crew in seconds. The planner still has to work out who is waiting, what moves on the schedule, and what to tell the family.</p>
+    </header>
+
+    <div class="editorial-grid">
+        <aside class="editorial-side" aria-label="On this page">
+            <p class="section-id">On this page</p>
+            <nav aria-label="Sections">
+                <ul class="editorial-list">
+                    <li><a href="#wedding-handoff">The wedding handoff</a></li>
+                    <li><a href="#crew-language">How crews speak</a></li>
+                    <li><a href="#field-test">The first field test</a></li>
+                </ul>
+            </nav>
+        </aside>
+
+        <div class="editorial-body">
+            <section class="editorial-entry" id="wedding-handoff" aria-labelledby="handoff-heading">
+                <h2 id="handoff-heading">One late car, several decisions.</h2>
+                <p>The first example is a Sangeet because the handoffs are easy to see. The photographers need the couple to arrive before portraits can start. The stage team needs portraits to finish before they cue the entrance. A new arrival time changes each team’s plan.</p>
+                <p>In the prototype, a transport worker reports the new estimate and checks what Taalmel heard. After they confirm it, the planner can see why the entrance will run late and preview a shorter portrait slot. The family sees the update the planner chooses to send.</p>
+            </section>
+
+            <section class="editorial-entry" id="crew-language" aria-labelledby="language-heading">
+                <h2 id="language-heading">Crews speak the way they work.</h2>
+                <p>On an Indian event crew, people can switch languages halfway through an update. A timed handoff still needs the same details. Taalmel shows the task and time for review so the crew member can correct what the app heard. The prototype can read replies aloud in Hindi, Bengali, and English.</p>
+            </section>
+
+            <section class="editorial-entry" id="field-test" aria-labelledby="field-test-heading">
+                <h2 id="field-test-heading">The next test is a rehearsal.</h2>
+                <p>The wedding in the demo uses sample data. A rehearsal with a real event team would help answer three practical questions.</p>
+                <ul class="editorial-list">
+                    <li>Can a crew member confirm the right task and time with music or chatter in the background?</li>
+                    <li>Can the planner find the handoff causing a delay sooner?</li>
+                    <li>Can the client get a clear update early enough to act on it?</li>
+                </ul>
+            </section>
+
+            <aside class="annotated-quote">
+                <p class="section-id">Over time</p>
+                <p>Records from comparable events could help planners spot recurring bottlenecks and estimate how many people they need for the next one.</p>
+            </aside>
+        </div>
+    </div>
+
+    <div class="footer-call">
+        <p>Follow the sample handoff in the working prototype.</p>
+        <a href="{% url 'product' %}">See how the app works</a>
+    </div>
+</article>
+{% endblock %}
