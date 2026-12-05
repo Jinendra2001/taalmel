@@ -10,6 +10,7 @@ const language = byId("voice-language");
 const voicePanel = byId("voice-panel");
 const playback = byId("playback");
 const draftPlayback = byId("draft-playback");
+const trialCounter = byId("trial-counter");
 const csrf = document.querySelector('input[name="csrfmiddlewaretoken"]').value;
 
 const names = {
@@ -44,6 +45,7 @@ const actionState = {
     event: /^[1-9][0-9]*$/.test(linkedEvent ?? "") ? linkedEvent : null, signature: "",
     response: "", responseLanguage: "", scenario: null, audioUrl: null, playbackVersion: 0, submitting: false,
 };
+let trialRemaining = trialCounter ? Number(trialCounter.dataset.remaining) : null;
 let insights = { ask: false };
 let journal = { entries: [] };
 let workspaceScope;
@@ -124,10 +126,32 @@ function askingInsights() {
     return actionState.view === "analytics" && insights.ask;
 }
 
+function updateTrialControls() {
+    if (!trialCounter) return;
+    textEntry.disabled = trialRemaining === 0;
+    byId("voice-example").disabled = trialRemaining === 0;
+    dashboard.querySelectorAll('[data-action="insight-prompt"]').forEach(button => {
+        button.disabled = trialRemaining === 0 || actionState.submitting;
+    });
+}
+
+function syncTrial(trial) {
+    if (!trialCounter || !Number.isInteger(trial?.remaining) || trial.remaining < 0) return;
+    // A snapshot can arrive after a newer input response.
+    const remaining = Number.isInteger(trialRemaining) ? Math.min(trial.remaining, trialRemaining) : trial.remaining;
+    if (remaining === trialRemaining) return;
+    trialRemaining = remaining;
+    trialCounter.textContent = remaining === 0 ? "0 turns left · You can still explore the event."
+        : remaining === 1 ? "1 turn left" : `${remaining} turns left`;
+    setRecordControl(recorder.state);
+}
+
 function saveViewLink() {
     const url = new URL(window.location.href);
     if (actionState.view === "overview") url.searchParams.delete("view");
     else url.searchParams.set("view", actionState.view);
+    if (askingInsights()) url.searchParams.set("ask", "1");
+    else url.searchParams.delete("ask");
     if (actionState.event) url.searchParams.set("event_id", actionState.event);
     window.history.replaceState(null, "", url);
 }
@@ -147,8 +171,10 @@ function resetVoiceContext() {
 function refreshWorkspaceScope(data) {
     const scope = `${data.user?.username}:${data.role}:${data.event.id}`;
     if (scope === workspaceScope) return;
+    const initialAsk = workspaceScope === undefined && pageParams.get("ask") === "1"
+        && ["owner", "manager", "client"].includes(data.role);
     workspaceScope = scope;
-    insights = { ask: false };
+    insights = { ask: initialAsk };
     journal = { entries: [] };
     lastDashboardMarkup = null;
     resetVoiceContext();
@@ -241,9 +267,12 @@ async function api(path, data, { media = false } = {}) {
     const contentType = result.headers.get("Content-Type") ?? "";
     if (result.ok && media && !contentType.includes("application/json") && !contentType.includes("text/html")) return result.blob();
     const parsed = contentType.includes("application/json") ? await result.json() : {};
+    syncTrial(parsed.trial ?? parsed.snapshot?.trial);
     if (!result.ok || parsed.error || !contentType.includes("application/json")) {
+        const expired = trialCounter ? "This demo session ended. Return to the role picker."
+            : "Your session ended. Sign in to continue.";
         const error = new Error(parsed.error ?? parsed.message
-            ?? (result.status === 401 || result.redirected ? "Your session ended. Sign in to continue." : "The service didn’t return an update. Try again."));
+            ?? (result.status === 401 || result.redirected ? expired : "The service didn’t return an update. Try again."));
         error.status = result.status;
         throw error;
     }
@@ -521,6 +550,7 @@ function renderDashboard(data) {
         .map(detail => detail.dataset.journalDetail));
     dashboard.innerHTML = markup;
     lastDashboardMarkup = markup;
+    updateTrialControls();
     if (openDetails.size) {
         dashboard.querySelectorAll("details[data-journal-detail]").forEach(detail => {
             detail.open = openDetails.has(detail.dataset.journalDetail);
@@ -575,9 +605,12 @@ function renderVoiceContext(data) {
     voicePanel.parentElement.classList.toggle("voice-hidden", hidden);
     voicePanel.parentElement.classList.toggle("insight-asking", ask);
     setRecordControl(recorder.state);
-    if (!actionState.submitting && recorder.state === "idle" && !hasVoiceRecognition()) {
-        voiceStatus(ask ? "Microphone transcription is unavailable here. Type your question below."
-            : "Speech recognition needs a server key. Typed updates are available.");
+    if (!actionState.submitting && recorder.state === "idle") {
+        if (trialRemaining === 0) voiceStatus("Both demo turns have been used.");
+        else if (!hasVoiceRecognition()) {
+            voiceStatus(ask || trialCounter ? "Microphone transcription is unavailable here. Type your question or update below."
+                : "Speech recognition needs a server key. Typed updates are available.");
+        }
     }
 }
 
@@ -623,7 +656,10 @@ function setRecordControl(state) {
     const element = byId("record");
     const recording = state === "recording";
     element.setAttribute("aria-pressed", String(recording));
-    element.disabled = actionState.submitting || state === "starting" || state === "stopping" || !hasVoiceRecognition();
+    element.disabled = actionState.submitting || state === "starting" || state === "stopping"
+        || (trialRemaining === 0 && !recording) || !hasVoiceRecognition();
+    byId("send-text").disabled = actionState.submitting || trialRemaining === 0;
+    updateTrialControls();
     byId("record-label").textContent = recording ? "Stop and review" : state === "starting" ? "Opening mic…" : "Start recording";
     byId("cancel-recording").hidden = state !== "recording" && state !== "starting";
     if (state === "starting") voiceStatus("Allow microphone access in your browser.");
@@ -770,7 +806,7 @@ function receiveUpdate(result) {
 }
 
 async function sendUpdate(path, payload, message) {
-    if (actionState.submitting) return;
+    if (actionState.submitting || trialRemaining === 0) return;
     const context = payload instanceof FormData ? Object.fromEntries(payload) : payload;
     const mode = context.mode;
     const requestEvent = String(context.event_id ?? availableEventId());
@@ -778,7 +814,6 @@ async function sendUpdate(path, payload, message) {
     const appliesHere = () => requestEvent === String(availableEventId())
         && (mode !== "insights" || (version === voiceContextVersion && askingInsights()));
     actionState.submitting = true;
-    byId("send-text").disabled = true;
     setRecordControl(recorder.state);
     voiceStatus(message);
     try {
@@ -792,7 +827,6 @@ async function sendUpdate(path, payload, message) {
         return false;
     } finally {
         actionState.submitting = false;
-        byId("send-text").disabled = false;
         setRecordControl(recorder.state);
     }
 }
@@ -864,7 +898,7 @@ async function speak(message, locale = language.value, player = playback) {
     haltPlayback();
     const version = actionState.playbackVersion;
     const status = player === draftPlayback ? draftPlaybackStatus : voiceStatus;
-    if (actionState.snapshot?.speech?.tts === "none") {
+    if (trialCounter || actionState.snapshot?.speech?.tts === "none") {
         if (!browserReadback(message, locale, version, status)) status("Spoken playback in this language is unavailable. You can read the text on screen.", true);
         return;
     }
@@ -885,6 +919,10 @@ async function speak(message, locale = language.value, player = playback) {
 }
 
 function focusVoice(id) {
+    if (trialRemaining === 0) {
+        trialCounter.focus();
+        return;
+    }
     if (id && [...taskSelect.options].some(option => option.value === String(id))) taskSelect.value = String(id);
     voicePanel.scrollIntoView({ block: "nearest", behavior: "auto" });
     const record = byId("record");
@@ -1061,6 +1099,7 @@ const actionHandlers = {
         if (!data || actionState.view !== "analytics" || insights.ask === (id === "ask")) return;
         resetVoiceContext();
         insights.ask = id === "ask";
+        saveViewLink();
         render(data);
     },
     "insight-prompt": prompt => {

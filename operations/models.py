@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 from django.conf import settings
 from django.db import models
 
@@ -163,3 +165,20 @@ class InputJournalEntry(models.Model):
 
     class Meta:
         indexes = [models.Index(fields=["event", "-received_at", "-id"], name="journal_event_receipt_idx")]
+
+
+class PublicTrial(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    browser_digest = models.CharField(max_length=64, unique=True)
+    event = models.OneToOneField(Event, on_delete=models.CASCADE, related_name="public_trial")
+    expires_at = models.DateTimeField(db_index=True)
+    turns_used = models.PositiveSmallIntegerField(default=0)
+
+
+class TrialStartBucket(models.Model):
+    scope = models.CharField(max_length=64)
+    window = models.DateTimeField(db_index=True)
+    starts = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["scope", "window"], name="unique_trial_start_bucket")]

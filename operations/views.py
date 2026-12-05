@@ -7,17 +7,19 @@ from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from . import input_journal, services, speech
+from . import input_journal, services, speech, trial
 
 
 def api_view(view):
     @wraps(view)
     def wrapped(request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            return JsonResponse({"ok": False, "error": "Sign in to continue."}, status=401,
-                                headers={"Cache-Control": "no-store"})
         try:
-            response = view(request, *args, **kwargs)
+            if request.user.is_authenticated or trial.attach(request):
+                response = view(request, *args, **kwargs)
+            else:
+                expired = bool(request.session.get(trial.ROLE_SESSION))
+                message = "This demo expired. Choose a role to try again." if expired else "Sign in to continue."
+                response = JsonResponse({"ok": False, "error": message}, status=401)
         except services.DomainError as exc:
             response = JsonResponse({"ok": False, "error": str(exc)}, status=exc.status)
         except speech.SpeechError as exc:
@@ -26,6 +28,10 @@ def api_view(view):
             if "locked" not in str(exc).lower():
                 raise
             response = JsonResponse({"ok": False, "error": "Another update is being saved. Review and retry."}, status=409)
+        if hasattr(request, "public_trial") and isinstance(response, JsonResponse):
+            result = json.loads(response.content)
+            result["trial"] = trial.payload(request.public_trial, request.public_trial_role)
+            response.content = json.dumps(result, ensure_ascii=False)
         response["Cache-Control"] = "no-store"
         return response
 
@@ -61,6 +67,8 @@ def voice_quota(actor):
 def snapshot_view(request):
     current = services.snapshot(request.user, request.GET.get("event_id"))
     current["speech"] = speech.provider_status()
+    if hasattr(request, "public_trial"):
+        current["speech"].update(text="rules", tts="none")
     return JsonResponse(current)
 
 
@@ -99,11 +107,12 @@ def _input_details(user, event_id, task_id, language, mode):
     return member, task, requested_language(language), mode
 
 
-def _submit_input(user, entry, text, reply_language, detected_language):
+def _submit_input(user, entry, text, reply_language, detected_language, *, local_only=False):
     if entry.mode == input_journal.Mode.INSIGHTS:
         from . import insights
 
-        result = insights.answer_insights(user, entry.event_id, text)
+        result = (insights.answer_insights(user, entry.event_id, text, local_only=True)
+                  if local_only else insights.answer_insights(user, entry.event_id, text))
         input_journal.finish(entry, input_journal.Status.ANSWERED, result["answer"])
         return {"ok": True, "transcript": text, "intent": "ask", "language": reply_language, **result}
 
@@ -114,11 +123,11 @@ def _submit_input(user, entry, text, reply_language, detected_language):
     }
     if entry.source == input_journal.Source.VOICE:
         context["input_language"] = detected_language
-    return _interpret_result(user, text, current, context, entry, detected_language)
+    return _interpret_result(user, text, current, context, entry, detected_language, local_only=local_only)
 
 
-def _interpret_result(user, text, current, context, entry, detected_language):
-    parsed = speech.interpret(text, context)
+def _interpret_result(user, text, current, context, entry, detected_language, *, local_only=False):
+    parsed = speech.interpret(text, context, local_only=True) if local_only else speech.interpret(text, context)
     intent = parsed.get("intent")
     event_id = current["event"]["id"]
     english = parsed.get("english", "")
@@ -188,13 +197,15 @@ def propose_view(request):
     text = services.clean_text(data.get("text", ""), limit=600, required=True)
     member, task, language, mode = _input_details(request.user, data.get("event_id"), data.get("task_id"),
                                                   data.get("language"), data.get("mode"))
+    public_trial = hasattr(request, "public_trial")
+    trial.spend_turn(request)
     detected_language = speech.text_language(text)
     entry = input_journal.start(member, task, input_journal.Source.TYPED, mode, received_at,
                                 transcript=data["text"], language=detected_language)
     with input_journal.record_failures(entry):
-        if mode == input_journal.Mode.INSIGHTS or speech.provider_status()["text"] != "rules":
+        if not public_trial and (mode == input_journal.Mode.INSIGHTS or speech.provider_status()["text"] != "rules"):
             voice_quota(request.user)
-        return JsonResponse(_submit_input(request.user, entry, text, language, detected_language))
+        return JsonResponse(_submit_input(request.user, entry, text, language, detected_language, local_only=public_trial))
 
 
 @require_POST
@@ -208,21 +219,26 @@ def voice_view(request):
         raise services.DomainError("Record a short clip to continue.")
     if recording.size > 6 * 1024 * 1024:
         raise services.DomainError("Keep the recording under 20 seconds.", 413)
+    public_trial = hasattr(request, "public_trial")
+    trial.spend_turn(request)
     entry = input_journal.start(member, task, input_journal.Source.VOICE, mode, received_at)
     with input_journal.record_failures(entry):
-        voice_quota(request.user)
+        if not public_trial:
+            voice_quota(request.user)
         recognized = speech.transcribe(recording.read(), recording.content_type or "")
         detected_language = recognized.get("lang")
         raw = recognized["transcript"]
         input_journal.finish(entry, input_journal.Status.RECEIVED, transcript=raw,
                              language=(detected_language or language)[:16])
         transcript = services.clean_text(raw, limit=600, required=True)
-        return JsonResponse(_submit_input(request.user, entry, transcript, language, detected_language))
+        return JsonResponse(_submit_input(request.user, entry, transcript, language, detected_language, local_only=public_trial))
 
 
 @require_POST
 @api_view
 def speak_view(request):
+    if hasattr(request, "public_trial"):
+        raise services.DomainError("Voice readback uses your browser in this demo.", 403)
     data = json_payload(request)
     services.access(request.user, data.get("event_id"))
     text = services.clean_text(data.get("text", ""), limit=600, required=True)

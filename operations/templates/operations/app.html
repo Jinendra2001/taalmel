@@ -25,7 +25,11 @@
                     <span class="avatar" id="profile-avatar" aria-hidden="true">T</span>
                     <div><strong id="profile-name">{{ request.user.get_full_name|default:request.user.username }}</strong><span id="profile-role">Workspace</span></div>
                 </div>
-                <form action="/logout/" method="post">{% csrf_token %}<button class="quiet-button" type="submit">Sign out</button></form>
+                {% if trial %}
+                    <a class="quiet-button trial-role-link" href="{% url 'demo' %}">Switch role</a>
+                {% else %}
+                    <form action="/logout/" method="post">{% csrf_token %}<button class="quiet-button" type="submit">Sign out</button></form>
+                {% endif %}
             </div>
         </aside>
         <main id="main" class="main-area" tabindex="-1">
@@ -33,6 +37,14 @@
                 <span class="breadcrumb" id="breadcrumb">Workspace</span>
                 <span class="sync-state" id="sync-state"><span class="sync-dot"></span><span>Connecting</span></span>
             </header>
+            {% if trial %}
+                <aside class="trial-strip" aria-label="Public demo">
+                    <strong>Public demo <span>· Sample event</span></strong>
+                    <p id="trial-counter" data-remaining="{{ trial.remaining }}" role="status" tabindex="-1">
+                        {% if trial.remaining %}{{ trial.remaining }} turn{{ trial.remaining|pluralize }} left{% else %}0 turns left · You can still explore the event.{% endif %}
+                    </p>
+                </aside>
+            {% endif %}
             <div class="content-grid">
                 <div class="page-content">
                     <div id="page-header" class="page-header">

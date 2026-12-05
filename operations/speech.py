@@ -612,7 +612,7 @@ def _validate_model(data, text, context):
     return proposal
 
 
-def interpret(text: str, context: dict) -> dict:
+def interpret(text: str, context: dict, *, local_only=False) -> dict:
     """Turn text into a reviewable proposal. Provider failures use local rules."""
     text = text.strip()[:1000]
     if not any(char.isalnum() for char in text):
@@ -622,7 +622,7 @@ def interpret(text: str, context: dict) -> dict:
     normal = _normalise(text)
     if (_COMPACT_CLOCK.search(text) or _contains(normal, *_REGIONAL_EVENING)) and _intent(text, normal, context) == "eta":
         return _rules(text, context)
-    provider = _text_provider()
+    provider = "rules" if local_only else _text_provider()
     if provider in _KEYS:
         try:
             return _validate_model(_model_result(provider, text, context), text, context)

@@ -12,6 +12,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
 from django.views.generic import TemplateView
 
+from operations import trial
+
 
 landing = TemplateView.as_view(
     template_name="operations/landing.html",
@@ -38,14 +40,6 @@ class ContactView(TemplateView):
         return context
 
 
-@never_cache
-@require_safe
-def home(request):
-    if request.user.is_authenticated:
-        return workspace(request)
-    return landing(request)
-
-
 @require_safe
 def health(request):
     with connection.cursor() as cursor:
@@ -55,7 +49,7 @@ def health(request):
 
 
 urlpatterns = [
-    path("", home, name="home"),
+    path("", landing, name="home"),
     path("product/", landing, name="product"),
     path(
         "idea/",
@@ -69,6 +63,9 @@ urlpatterns = [
     ),
     path("contact/", ContactView.as_view(), name="contact"),
     path("app/", workspace, name="workspace"),
+    path("demo/", trial.picker, name="demo"),
+    path("demo/start/", trial.start, name="demo_start"),
+    path("demo/workspace/", trial.workspace, name="demo_workspace"),
     path("login/", LoginView.as_view(template_name="operations/login.html"), name="login"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("health/", health, name="health"),

@@ -1,0 +1,52 @@
+{% extends "operations/marketing_base.html" %}
+{% load static %}
+
+{% block title %}Try Taalmel | Taalmel{% endblock %}
+{% block description %}Try a voice update at a sample Sangeet as a crew member, business owner or client.{% endblock %}
+{% block extra_head %}<link rel="stylesheet" href="{% static 'operations/demo-picker.css' %}">{% endblock %}
+
+{% block content %}
+<article class="site-wrap demo-picker" aria-labelledby="trial-heading">
+    <header class="editorial-lead">
+        <h1 id="trial-heading">Try Taalmel at a Sangeet.</h1>
+        <p class="intro-copy">A transport delay can move the whole evening. Choose a role and see what changes when you speak to Taalmel.</p>
+    </header>
+
+    <div class="demo-allowance">
+        {% if trial %}
+            <p><strong>{{ trial.remaining }} of {{ trial.limit }} turns left.</strong>
+                {% if trial.remaining %}Your turns are shared across roles.{% else %}You can still switch roles and explore the event.{% endif %}
+            </p>
+        {% else %}
+            <p><strong>Two voice or typed turns per trial.</strong> You can switch roles at any time.</p>
+        {% endif %}
+    </div>
+    {% if trial_error %}<p class="demo-error" role="alert">{{ trial_error }}</p>{% endif %}
+
+    <div class="demo-roles">
+        <form class="demo-role" method="post" action="{% url 'demo_start' %}">
+            {% csrf_token %}
+            <h2>Worker</h2>
+            <p>Report when the couple will arrive and review what Taalmel heard.</p>
+            <p class="demo-prompt">“Transport handover expected at 18:10.”</p>
+            <button class="site-button site-button-dark" type="submit" name="role" value="worker">Try as worker <span aria-hidden="true">↗</span></button>
+        </form>
+        <form class="demo-role" method="post" action="{% url 'demo_start' %}">
+            {% csrf_token %}
+            <h2>Boss</h2>
+            <p>As the business owner, see what is holding up the entrance and ask what could save time.</p>
+            <p class="demo-prompt">“What is the current bottleneck?”</p>
+            <button class="site-button site-button-dark" type="submit" name="role" value="owner">Try as boss <span aria-hidden="true">↗</span></button>
+        </form>
+        <form class="demo-role" method="post" action="{% url 'demo_start' %}">
+            {% csrf_token %}
+            <h2>Client</h2>
+            <p>Ask what time the planner last published and when you’ll get another update.</p>
+            <p class="demo-prompt">“When is the next check-in?”</p>
+            <button class="site-button site-button-dark" type="submit" name="role" value="client">Try as client <span aria-hidden="true">↗</span></button>
+        </form>
+    </div>
+
+    <p class="demo-privacy">Use sample details. If you record a voice clip, it’s sent for transcription.</p>
+</article>
+{% endblock %}
