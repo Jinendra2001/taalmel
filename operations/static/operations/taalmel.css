@@ -364,4 +364,6 @@ input::placeholder, textarea::placeholder { color: #5f7066; opacity: 1; }
     .assistant-active #page-header { grid-row: 1; margin-bottom: 0; }
     .assistant-active #voice-panel { grid-area: 2 / 1; }
     .assistant-active #dashboard { grid-row: 3; }
+    .assistant-details #dashboard { grid-row: 2; }
+    .assistant-details #voice-panel { grid-row: 3; }
 }

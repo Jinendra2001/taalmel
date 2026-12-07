@@ -612,6 +612,7 @@ function renderVoiceContext(data) {
     voicePanel.parentElement.classList.toggle("voice-hidden", hidden);
     voicePanel.parentElement.classList.toggle("insight-asking", ask);
     voicePanel.parentElement.classList.toggle("assistant-active", active);
+    voicePanel.parentElement.classList.toggle("assistant-details", Boolean(assistant.current?.showingDetails));
     byId("assistant-entry")?.setAttribute("aria-expanded", String(active));
     setRecordControl(recorder.state);
     if (!actionState.submitting && recorder.state === "idle") {
@@ -813,6 +814,7 @@ function showResult(reply) {
 function showAssistantView(directive) {
     const data = actionState.snapshot;
     if (!directive?.view || !menus[data.role]?.some(([view]) => view === directive.view)) return;
+    assistant.current.showingDetails = true;
     actionState.view = directive.view;
     if (directive.view === "analytics") insights.ask = Boolean(directive.ask);
     saveViewLink();
