@@ -8,6 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
 from . import input_journal, services, speech, trial
+from .models import InputJournalEntry
 
 
 def api_view(view):
@@ -68,7 +69,7 @@ def snapshot_view(request):
     current = services.snapshot(request.user, request.GET.get("event_id"))
     current["speech"] = speech.provider_status()
     if hasattr(request, "public_trial"):
-        current["speech"].update(text="rules", tts="none")
+        current["speech"]["text"] = "rules"
     return JsonResponse(current)
 
 
@@ -81,11 +82,23 @@ def activity_view(request):
 
 
 def requested_language(value):
-    value = services.clean_text(value or "en-IN", limit=12, required=True).lower().split("-")[0]
-    locales = {"en": "en-IN", "hi": "hi-IN", "bn": "bn-IN"}
-    if value not in locales:
-        raise services.DomainError("Choose English, Hindi or Bengali.")
-    return locales[value]
+    value = services.clean_text(value or "auto", limit=12, required=True).lower()
+    if value in {"hi-en", "hinglish"}:
+        return "hi-en"
+    locales = {"auto": "auto", "en": "en-IN", "hi": "hi-IN", "bn": "bn-IN"}
+    base = value.split("-", 1)[0]
+    if base not in locales:
+        raise services.DomainError("Choose automatic detection, English, Hindi or Bengali.")
+    return locales[base]
+
+
+def _readback(request, result, entry, message, language, *, slot="reply"):
+    message = message.strip()[:1000]
+    if not message:
+        return
+    result["readback"] = {"text": message, "language": language}
+    if hasattr(request, "public_trial") and entry is not None:
+        result["readback"]["token"] = trial.readback_token(request, entry, message, language, slot)
 
 
 def _input_details(user, event_id, task_id, language, mode):
@@ -107,23 +120,46 @@ def _input_details(user, event_id, task_id, language, mode):
     return member, task, requested_language(language), mode
 
 
-def _submit_input(user, entry, text, reply_language, detected_language, *, local_only=False):
+def _submit_input(request, entry, text, requested, detected_language):
+    user = request.user
+    local_only = hasattr(request, "public_trial")
+    reply_language = speech.reply_language(requested, text, detected_language)
     if entry.mode == input_journal.Mode.INSIGHTS:
         from . import insights
 
         result = (insights.answer_insights(user, entry.event_id, text, local_only=True)
                   if local_only else insights.answer_insights(user, entry.event_id, text))
+        if "next_check_in" in result["insight"]:
+            result["answer"] = speech.check_in_reply(result["insight"]["next_check_in"], reply_language)
         input_journal.finish(entry, input_journal.Status.ANSWERED, result["answer"])
-        return {"ok": True, "transcript": text, "intent": "ask", "language": reply_language, **result}
+        reply = {"ok": True, "transcript": text, "intent": "ask", "language": reply_language, **result}
+        message = result["answer"]
+    else:
+        current = services.snapshot(user, entry.event_id)
+        context = {
+            "role": current["role"], "selected_task_id": entry.task_id, "tasks": current["tasks"],
+            "members": current["members"], "assets": current["assets"], "language": reply_language,
+        }
+        if entry.source == input_journal.Source.VOICE:
+            context["input_language"] = detected_language
+        reply = _interpret_result(user, text, current, context, entry, detected_language, local_only=local_only)
+        message = reply.get("answer") or reply.get("clarification") or _draft_readback(reply)
 
-    current = services.snapshot(user, entry.event_id)
-    context = {
-        "role": current["role"], "selected_task_id": entry.task_id, "tasks": current["tasks"],
-        "members": current["members"], "assets": current["assets"], "language": reply_language,
-    }
-    if entry.source == input_journal.Source.VOICE:
-        context["input_language"] = detected_language
-    return _interpret_result(user, text, current, context, entry, detected_language, local_only=local_only)
+    reply["input_language"] = detected_language
+    _readback(request, reply, entry, message, reply_language)
+    return reply
+
+
+def _draft_readback(reply):
+    proposal = reply.get("proposal", {})
+    if "eta" == proposal.get("intent") and proposal.get("eta"):
+        eta = proposal["eta"]
+        if reply["language"] in {"hi-IN", "hi-en"}:
+            return f"मैंने पहुँचने का अनुमान {eta} बजे सुना। समय देख लीजिए, फिर अपडेट सेव करें।"
+        if reply["language"] == "bn-IN":
+            return f"আমি আনুমানিক সময় {eta} শুনেছি। সময়টা দেখে আপডেট সেভ করুন।"
+        return f"I heard {eta} IST for the estimate. Check the draft before saving."
+    return "Your draft is ready. Check the details before saving."
 
 
 def _interpret_result(user, text, current, context, entry, detected_language, *, local_only=False):
@@ -137,7 +173,7 @@ def _interpret_result(user, text, current, context, entry, detected_language, *,
 
     def record_exchange(kind, answer, status, *, task_id=entry.task_id):
         with transaction.atomic():
-            services.log_exchange(user, event_id, kind, capture, answer, context["selected_task_id"])
+            services.log_exchange(user, event_id, kind, capture, answer, task_id)
             input_journal.finish(entry, status, answer, english=english, task_id=task_id)
 
     if intent == "clarify":
@@ -146,8 +182,15 @@ def _interpret_result(user, text, current, context, entry, detected_language, *,
         return {"ok": True, **other, "clarification": clarification}
     if intent == "ask":
         question = parsed.get("question") or parsed.get("english") or text
-        answer = services.answer(user, question, event_id)
-        record_exchange("ask", answer, input_journal.Status.ANSWERED)
+        task_id = speech.arrival_task(text, current["tasks"])
+        if task_id is not None:
+            task = next(task for task in current["tasks"] if task["id"] == task_id)
+            estimated = task["forecast_finish"]
+            remaining = max(0, services.time_value(estimated) - services.time_value(current["event"]["clock"])) if estimated else None
+            answer = speech.arrival_reply(task, context["language"], remaining)
+        else:
+            answer = services.answer(user, question, event_id)
+        record_exchange("ask", answer, input_journal.Status.ANSWERED, task_id=task_id or entry.task_id)
         return {"ok": True, **other, "question": question, "answer": answer}
     if intent == "what_if":
         preview = services.perform_action(user, {"action": "preview", "event_id": event_id,
@@ -168,6 +211,7 @@ def _interpret_result(user, text, current, context, entry, detected_language, *,
             "note": parsed.get("note") or "", "assignee": parsed.get("assignee") or ""}
     if intent in {"progress", "eta"} and parsed.get("progress") is not None:
         data["progress"] = parsed["progress"]
+    data["_reply_language"] = context["language"]
     if intent == "complete" and parsed.get("question"):
         data["_next_task_language"] = context["language"]
     if intent == "progress" and not data["note"]:
@@ -199,13 +243,13 @@ def propose_view(request):
                                                   data.get("language"), data.get("mode"))
     public_trial = hasattr(request, "public_trial")
     trial.spend_turn(request)
-    detected_language = speech.text_language(text)
+    detected_language = speech.input_language(text)
     entry = input_journal.start(member, task, input_journal.Source.TYPED, mode, received_at,
                                 transcript=data["text"], language=detected_language)
     with input_journal.record_failures(entry):
         if not public_trial and (mode == input_journal.Mode.INSIGHTS or speech.provider_status()["text"] != "rules"):
             voice_quota(request.user)
-        return JsonResponse(_submit_input(request.user, entry, text, language, detected_language, local_only=public_trial))
+        return JsonResponse(_submit_input(request, entry, text, language, detected_language))
 
 
 @require_POST
@@ -226,24 +270,28 @@ def voice_view(request):
         if not public_trial:
             voice_quota(request.user)
         recognized = speech.transcribe(recording.read(), recording.content_type or "")
-        detected_language = recognized.get("lang")
         raw = recognized["transcript"]
+        detected_language = speech.input_language(raw, recognized.get("lang"))
         input_journal.finish(entry, input_journal.Status.RECEIVED, transcript=raw,
-                             language=(detected_language or language)[:16])
+                             language=detected_language)
         transcript = services.clean_text(raw, limit=600, required=True)
-        return JsonResponse(_submit_input(request.user, entry, transcript, language, detected_language, local_only=public_trial))
+        return JsonResponse(_submit_input(request, entry, transcript, language, detected_language))
 
 
 @require_POST
 @api_view
 def speak_view(request):
-    if hasattr(request, "public_trial"):
-        raise services.DomainError("Voice readback uses your browser in this demo.", 403)
     data = json_payload(request)
-    services.access(request.user, data.get("event_id"))
-    text = services.clean_text(data.get("text", ""), limit=600, required=True)
-    language = requested_language(data.get("language"))
-    voice_quota(request.user)
+    if hasattr(request, "public_trial"):
+        token = data.get("token")
+        if not isinstance(token, str) or not token or len(token) > 6000:
+            raise services.DomainError("Choose a generated demo reply to play it.", 403)
+        text, language = trial.claim_readback(request, token)
+    else:
+        services.access(request.user, data.get("event_id"))
+        text = services.clean_text(data.get("text", ""), limit=1000, required=True)
+        language = speech.reply_language(requested_language(data.get("language")), text, speech.input_language(text))
+        voice_quota(request.user)
     audio, content_type = speech.synthesize(speech.localize(text, language), language)
     return HttpResponse(audio, content_type=content_type)
 
@@ -251,7 +299,14 @@ def speak_view(request):
 @require_POST
 @api_view
 def confirm_view(request):
-    return JsonResponse(services.confirm(request.user, json_payload(request)))
+    data = json_payload(request)
+    result = services.confirm(request.user, data)
+    entry = InputJournalEntry.objects.filter(proposal_id=int(data["proposal_id"]), actor=request.user).first()
+    if entry is not None:
+        reply_language = result.get("language") or speech.reply_language("auto", entry.transcript, entry.language)
+        result["language"] = reply_language
+        _readback(request, result, entry, result.get("answer") or result["message"], reply_language, slot="confirmation")
+    return JsonResponse(result)
 
 
 @require_POST

@@ -158,6 +158,8 @@ class InputJournalEntry(models.Model):
     received_at = models.DateTimeField()
     event_time = models.PositiveSmallIntegerField()
     confirmed_at = models.DateTimeField(null=True, blank=True)
+    reply_readback_at = models.DateTimeField(null=True, blank=True)
+    confirmation_readback_at = models.DateTimeField(null=True, blank=True)
     transcript = models.TextField(blank=True)
     english = models.TextField(blank=True)
     language = models.CharField(max_length=16, blank=True)

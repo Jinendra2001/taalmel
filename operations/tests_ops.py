@@ -109,7 +109,8 @@ class OperationsTests(TestCase):
         self.assertEqual(confirmed.status_code, 200, confirmed.content)
         self.transport.refresh_from_db()
         self.assertEqual(self.transport.eta, 1090)
-        self.assertEqual(response.json()["language"], "en-IN")
+        self.assertEqual(response.json()["language"], "hi-en")
+        self.assertEqual(response.json()["input_language"], "hi-IN")
         capture = confirmed.json()["snapshot"]["audit"][0]["capture"]
         self.assertEqual(capture["source"], "voice")
         self.assertEqual(capture["language"], "hi-IN")

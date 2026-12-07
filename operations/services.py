@@ -702,8 +702,10 @@ def confirm(actor, data):
             )
     updated = snapshot(actor, member.event_id)
     result = {"ok": True, "message": message, "snapshot": updated}
-    if reply_language := row.data.get("_next_task_language"):
-        result.update(answer=next_task_answer(updated), language=reply_language)
+    if reply_language := row.data.get("_reply_language") or row.data.get("_next_task_language"):
+        result["language"] = reply_language
+    if row.data.get("_next_task_language"):
+        result["answer"] = next_task_answer(updated)
     return result
 
 

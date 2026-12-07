@@ -30,6 +30,7 @@ class SpeechProviderTests(unittest.TestCase):
         self.assertEqual(url, "https://api.sarvam.ai/speech-to-text")
         self.assertIn(b'saaras:v4', body)
         self.assertIn(b'codemix', body)
+        self.assertIn(b'name="language_code"\r\n\r\nunknown', body)
         self.assertIn(b'filename="clip.webm"', body)
         self.assertTrue(headers["Content-Type"].startswith("multipart/form-data; boundary="))
 
@@ -55,6 +56,10 @@ class SpeechProviderTests(unittest.TestCase):
         self.assertEqual(post.call_args.args[1]["language_code"], "bn-IN")
         self.assertEqual(post.call_args.args[1]["model"], "bulbul:v4-flash")
         self.assertEqual(post.call_args.args[1]["speaker"], "roopa_bn_conversational")
+        self.assertTrue(post.call_args.args[1]["enable_preprocessing"])
+        self.assertEqual(speech.synthesize("गाड़ी का expected time 17:50 बजे है।", "hi-en")[1], "audio/mpeg")
+        self.assertEqual(post.call_args.args[1]["speaker"], "simran_enhi_customer")
+        self.assertEqual(post.call_args.args[1]["language_code"], "hi-IN")
 
     @patch.dict("os.environ", {}, clear=True)
     def test_missing_credentials_keep_form_available(self):
@@ -85,7 +90,7 @@ class SpeechProviderTests(unittest.TestCase):
         url, payload, headers = post.call_args.args
         self.assertEqual(url, "https://api.sarvam.ai/translate")
         self.assertEqual(payload, {"input": source, "source_language_code": "en-IN", "target_language_code": "bn-IN",
-                                   "model": "mayura:v1", "mode": "formal", "numerals_format": "international"})
+                                   "model": "mayura:v1", "mode": "modern-colloquial", "numerals_format": "international"})
         self.assertEqual(headers["api-subscription-key"], "test-key")
         for unusable in ("Portraits at 18:10. Budget ₹20,000.", "Portraits 18:15 बजे।", "Portraits 18:15-এ। বাজেট ₹20,000।"):
             with self.subTest(unusable=unusable):
@@ -105,6 +110,27 @@ class SpeechProviderTests(unittest.TestCase):
 
 @patch.dict("os.environ", {"TEXT_PROVIDER": "rules"}, clear=True)
 class RuleIntentTests(unittest.TestCase):
+    def test_automatic_input_and_reply_locales_are_distinct(self):
+        for text, supplied, detected, reply in (
+            ("कितना time लगेगा गाड़ी आने में?", "hi-in", "hi-IN", "hi-en"),
+            ("गाड़ी आने में कितनी देर है?", "hi-IN", "hi-IN", "hi-IN"),
+            ("Gaadi kab aayegi?", "", "hi-IN", "hi-en"),
+            ("গাড়ি কখন আসবে?", "bn-IN", "bn-IN", "bn-IN"),
+            ("When will the car arrive?", "en-IN", "en-IN", "en-IN"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(speech.input_language(text, supplied), detected)
+                self.assertEqual(speech.reply_language("auto", text, detected), reply)
+        self.assertEqual(speech.reply_language("en-IN", "गाड़ी कब आएगी?", "hi-IN"), "en-IN")
+
+    def test_arrival_question_with_or_without_punctuation_is_read_only_and_scoped(self):
+        for text in ("कितना time लगेगा गाड़ी आने में", "Gaadi kab aayegi?", "When will the car arrive?"):
+            with self.subTest(text=text):
+                self.assertEqual(speech.interpret(text, CONTEXT)["intent"], "ask")
+                self.assertEqual(speech.arrival_task(text, CONTEXT["tasks"]), 7)
+                self.assertIsNone(speech.arrival_task(text, CONTEXT["tasks"][1:]))
+        self.assertIsNone(speech.arrival_task("When will portraits arrive?", CONTEXT["tasks"]))
+
     def test_mixed_language_eta_uses_selected_task_and_24_hour_time(self):
         result = speech.interpret("गाड़ी 6:10 PM तक पहुँच जाएगी।", CONTEXT)
         self.assertEqual((result["intent"], result["task_id"], result["eta"]), ("eta", 7, "18:10"))

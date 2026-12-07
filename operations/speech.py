@@ -145,6 +145,8 @@ def _multipart(audio, mime, extension):
     prefix = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
         f"saaras:v4\r\n--{boundary}\r\n"
+        'Content-Disposition: form-data; name="language_code"\r\n\r\n'
+        f"unknown\r\n--{boundary}\r\n"
         'Content-Disposition: form-data; name="mode"\r\n\r\n'
         f"codemix\r\n--{boundary}\r\n"
         f'Content-Disposition: form-data; name="file"; filename="clip.{extension}"\r\n'
@@ -182,11 +184,13 @@ def transcribe(audio: bytes, content_type: str) -> dict:
 _TTS_LANGUAGE = {
     "en": ("en-IN", "simran_en_customer"),
     "hi": ("hi-IN", "kavya_hi_conversational"),
-    "hi-en": ("hi-IN", "shubh_enhi_ads"),
-    "hinglish": ("hi-IN", "shubh_enhi_ads"),
+    "hi-en": ("hi-IN", "simran_enhi_customer"),
+    "hinglish": ("hi-IN", "simran_enhi_customer"),
     "bn": ("bn-IN", "roopa_bn_conversational"),
 }
 _TRANSLATION_UNAVAILABLE = "The translated reply is unavailable. The original text is still visible."
+_ROMAN_HINDI = ("gaadi", "gadi", "kitna", "kitni", "kitne", "aane", "aayegi", "ayegi", "pahunch", "pahunchegi",
+                "jaayegi", "jayegi", "karega", "karenge", "karna", "shaam", "kab", "baje", "kya", "agla")
 
 
 def _voice(language):
@@ -207,6 +211,29 @@ def text_language(text):
     if re.search(r"[a-z]", text, re.IGNORECASE):
         return "en-IN"
     return "auto"
+
+
+def input_language(text, provider_code=None):
+    if isinstance(provider_code, str) and re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z]{2})?", provider_code):
+        base, _, region = provider_code.partition("-")
+        return f"{base.lower()}-{region.upper()}" if region else base.lower()
+    detected = text_language(text)
+    return "hi-IN" if detected == "en-IN" and _contains(_normalise(text), *_ROMAN_HINDI) else detected
+
+
+def reply_language(requested, text, detected):
+    if requested != "auto":
+        return requested
+    written = text_language(text)
+    base = detected.split("-", 1)[0]
+    if written == "bn-IN" or base == "bn":
+        return "bn-IN"
+    if written == "hi-IN":
+        latin = re.findall(r"[A-Za-z]{2,}", text)
+        return "hi-en" if any(word.casefold() not in {"am", "pm", "ist"} for word in latin) else "hi-IN"
+    if base == "hi" or _contains(_normalise(text), *_ROMAN_HINDI):
+        return "hi-en"
+    return "en-IN"
 
 
 def _numerals(text):
@@ -233,7 +260,7 @@ def localize(text: str, language: str) -> str:
             "source_language_code": source,
             "target_language_code": target,
             "model": "mayura:v1",
-            "mode": "code-mixed" if speaker == "shubh_enhi_ads" else "formal",
+            "mode": "code-mixed" if "_enhi_" in speaker else "modern-colloquial",
             "numerals_format": "international",
         },
         {"api-subscription-key": _key("sarvam")},
@@ -262,6 +289,8 @@ def synthesize(text: str, language: str) -> tuple[bytes, str]:
             "model": "bulbul:v4-flash",
             "speaker": speaker,
             "output_audio_codec": "mp3",
+            "enable_preprocessing": True,
+            "pace": 0.95,
         },
         {"api-subscription-key": _key("sarvam")},
     )
@@ -294,11 +323,89 @@ def _matches(text, records, key, labels):
     return matches
 
 
-def _task_labels(task):
+def _task_names(task):
     aliases = task.get("aliases") or []
     if isinstance(aliases, str):
         aliases = aliases.split(",")
-    return [task.get("title", ""), *aliases]
+    return [name for name in (task.get("title", ""), *aliases) if isinstance(name, str)]
+
+
+def _is_transport(task):
+    return any(_normalise(name) in {"transport", "transport handover"} for name in _task_names(task))
+
+
+def _task_labels(task):
+    names = _task_names(task)
+    if _is_transport(task):
+        names.extend(("car", "vehicle", "gaadi", "gadi", "गाड़ी", "गाडी", "গাড়ি"))
+    return names
+
+
+def _arrival_question(normal):
+    asks = _contains(normal, "how long", "when", "what time", "kitna", "kitni", "kitne baje", "kab",
+                     "कितना", "कितनी", "कितने बजे", "कब", "কখন", "কতক্ষণ")
+    arrival = _contains(normal, "arrive", "arrives", "arrival", "get here", "aane", "aayegi", "ayegi",
+                        "pahunch", "pahunchegi", "आने", "आएगी", "आयेगी", "पहुंचेगी", "पहुँचेगी", "আসবে")
+    return asks and arrival
+
+
+def arrival_task(text, visible_tasks):
+    normal = _normalise(text)
+    if not _arrival_question(normal):
+        return None
+    matches = _matches(normal, (task for task in visible_tasks if _is_transport(task)), "id", _task_labels)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def arrival_reply(task, language, remaining):
+    """Describe the task's actual or projected arrival without promoting a forecast to a fact."""
+    actual = task["actual_finish"]
+    estimated = task["forecast_finish"]
+    if language in {"hi-IN", "hi-en"}:
+        if actual:
+            return f"गाड़ी {actual} बजे पहुँच चुकी है।"
+        if not estimated:
+            return "अभी गाड़ी के पहुँचने का भरोसेमंद समय नहीं है। नया अपडेट मिलने पर समय बता सकूँगी।"
+        if remaining and language == "hi-en":
+            return f"अभी के हिसाब से करीब {remaining} मिनट लगेंगे। गाड़ी का expected time {estimated} बजे है।"
+        if remaining:
+            return f"अभी के अनुमान से गाड़ी आने में करीब {remaining} मिनट लगेंगे। पहुँचने का अनुमान {estimated} बजे का है।"
+        return f"गाड़ी का अनुमान {estimated} बजे का है। यह समय आ गया है, इसलिए नया अपडेट देखना ठीक रहेगा।"
+    if language == "bn-IN":
+        if actual:
+            return f"গাড়ি {actual} টায় পৌঁছেছে।"
+        if not estimated:
+            return "গাড়ি পৌঁছানোর নির্ভরযোগ্য সময় এখনও জানা যায়নি।"
+        if remaining:
+            return f"এখনকার হিসাব অনুযায়ী গাড়ি আসতে প্রায় {remaining} মিনিট লাগবে। আনুমানিক সময় {estimated}।"
+        return f"গাড়ির আনুমানিক সময় {estimated}। সময় হয়ে গেছে, তাই নতুন খবর দেখে নিন।"
+    if actual:
+        return f"The car arrived at {actual} IST."
+    if not estimated:
+        return "I don't have a reliable arrival time for the car yet."
+    if remaining:
+        unit = "minute" if remaining == 1 else "minutes"
+        return f"About {remaining} {unit}. The car is currently expected at {estimated} IST."
+    return f"The car was expected at {estimated} IST. That time is now due, so check for a fresh update."
+
+
+def check_in_question(text):
+    return _contains(_normalise(text), "check in", "next update", "agla update", "agli update",
+                     "अगला अपडेट", "अगली अपडेट", "अगला update", "অন্য আপডেট", "পরের আপডেট")
+
+
+def check_in_reply(published_time, language):
+    if language == "hi-en":
+        return (f"आपका अगला check-in {published_time} बजे है।" if published_time else
+                "अगले check-in का समय अभी शेयर नहीं हुआ है।")
+    if language == "hi-IN":
+        return (f"आपको अगली जानकारी {published_time} बजे मिलेगी।" if published_time else
+                "अगली जानकारी देने का समय अभी तय नहीं बताया गया है।")
+    if language == "bn-IN":
+        return (f"পরের খবর দেওয়ার সময় {published_time}।" if published_time else
+                "পরের খবর দেওয়ার সময় এখনও জানানো হয়নি।")
+    return (f"Your next check-in is at {published_time} IST." if published_time else
+            "Your planner has not shared a time for your next check-in yet.")
 
 
 def _clock(text):
@@ -356,7 +463,7 @@ def _intent(text, normal, context):
         return "client_request"
     if context.get("role") != "client" and _completion_next(text, context):
         return "complete"
-    if text.endswith("?") or normal.endswith((" kya", " क्या", " কি")) or normal.split(" ", 1)[0] in {
+    if _arrival_question(normal) or text.endswith("?") or normal.endswith((" kya", " क्या", " কি")) or normal.split(" ", 1)[0] in {
         "what", "why", "how", "when", "which", "who", "are", "is", "kya",
         "kyun", "kab", "क्या", "क्यों", "कब", "कौन", "কী", "কখন", "কেন", "can", "could", "did",
     }:
@@ -383,7 +490,7 @@ def _intent(text, normal, context):
         return "block"
     if _contains(
         normal, "eta", "expected", "estimate", "will finish", "will arrive",
-        "delay", "late", "tak", "तक", "মধ্যে",
+        "delay", "late", "tak", "तक", "মধ্যে", "aayegi", "ayegi", "pahunchegi", "आएगी", "आयेगी", "पहुंचेगी", "पहुँचेगी", "আসবে",
     ) or _contains(normal, "done by", "complete by", "finished by", "will be done", "ho jayega", "हो जाएगा") or (
         _CLOCK.search(text) and _contains(normal, "arrive", "ready", "by", "finish")
     ):
@@ -620,6 +727,8 @@ def interpret(text: str, context: dict, *, local_only=False) -> dict:
     # Resolve explicit clock forms that providers may return without punctuation
     # or with the regional evening word preserved in a mixed-language transcript.
     normal = _normalise(text)
+    if _arrival_question(normal):
+        return _rules(text, context)
     if (_COMPACT_CLOCK.search(text) or _contains(normal, *_REGIONAL_EVENING)) and _intent(text, normal, context) == "eta":
         return _rules(text, context)
     provider = "rules" if local_only else _text_provider()

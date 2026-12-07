@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.db import OperationalError, transaction
 from django.db.models import F, Q
 from django.shortcuts import redirect, render
@@ -16,7 +17,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from . import services
 from .demo_fixtures import DEMO_PERSONAS, populate_wedding
-from .models import Event, Membership, PublicTrial, TrialStartBucket
+from .models import Event, InputJournalEntry, Membership, PublicTrial, TrialStartBucket
 
 
 TURN_LIMIT = 2
@@ -27,6 +28,8 @@ ROLES = {Membership.Role.WORKER, Membership.Role.OWNER, Membership.Role.CLIENT}
 ROLE_SESSION = "taalmel_public_role"
 BROWSER_COOKIE = "taalmel_demo"
 BROWSER_SALT = "taalmel.public-demo.browser"
+READBACK_SALT = "taalmel.public-demo.readback"
+READBACK_SLOTS = {"reply": "reply_readback_at", "confirmation": "confirmation_readback_at"}
 
 
 def _browser_digest(request):
@@ -81,6 +84,34 @@ def spend_turn(request):
     demo.turns_used = turns_used
     if not spent:
         raise services.DomainError("You've used both demo turns. You can still explore the event.", 429)
+
+
+def readback_token(request, entry, text, language, slot):
+    return signing.dumps(
+        {"trial": request.public_trial.pk.hex, "entry": entry.pk, "slot": slot,
+         "text": text, "language": language},
+        salt=READBACK_SALT, compress=True,
+    )
+
+
+def claim_readback(request, token):
+    try:
+        claim = signing.loads(token, salt=READBACK_SALT, max_age=LIFETIME.total_seconds())
+    except signing.BadSignature:
+        raise services.DomainError("This demo reply is unavailable for playback.", 403) from None
+    demo = request.public_trial
+    slot = claim.get("slot")
+    if claim.get("trial") != demo.pk.hex or slot not in READBACK_SLOTS:
+        raise services.DomainError("This demo reply is unavailable for playback.", 403)
+    field = READBACK_SLOTS[slot]
+    entries = InputJournalEntry.objects.filter(pk=claim["entry"], event_id=demo.event_id, actor=request.user)
+    if slot == "confirmation":
+        entries = entries.filter(status=InputJournalEntry.Status.CONFIRMED)
+    if not entries.exists():
+        raise services.DomainError("This demo reply is unavailable for playback.", 403)
+    if not entries.filter(**{f"{field}__isnull": True}).update(**{field: timezone.now()}):
+        raise services.DomainError("This reply has already been processed. Use its audio controls to replay it.", 409)
+    return claim["text"], claim["language"]
 
 
 def _purge_expired(now, browser_digest):

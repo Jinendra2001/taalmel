@@ -251,7 +251,7 @@ def _rule_route(text, published):
     if published:
         if _contains(text, "request", "replied", "reply", "अनुरोध"):
             return "requests"
-        if _contains(text, "timetable", "schedule", "check-in", "check in", "समय", "कब"):
+        if speech.check_in_question(text) or _contains(text, "timetable", "schedule", "समय", "कब"):
             return "timetable"
         if _contains(text, "update", "milestone", "latest", "status", "next", "अपडेट", "आगे"):
             return "milestone"
@@ -480,7 +480,10 @@ def answer_insights(actor, event_id, text, *, local_only=False):
     if published != (data["scope"] == "published"):
         raise services.DomainError("Your event role changed. Open Insights again.", 403)
     if published:
-        return _published_answer(data, report, mode)
+        result = _published_answer(data, report, mode)
+        if speech.check_in_question(question):
+            result["insight"]["next_check_in"] = (data["milestone"] or {}).get("next_check_in")
+        return result
     result = _operations_answer(question.casefold(), data, event, tasks, forecast, report, mode)
     result["insight"].update(event_clock=data["event"]["clock"], event_revision=data["event"]["revision"])
     return result
