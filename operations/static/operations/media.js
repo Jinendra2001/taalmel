@@ -75,7 +75,7 @@ export class BrowserRecorder {
         return this.current?.state ?? "idle";
     }
 
-    async start() {
+    async start({ silenceMs = 0, onSpeech, onNoSpeech, onManual } = {}) {
         if (this.current) return;
         const unavailable = microphoneAvailability();
         if (unavailable) {
@@ -106,11 +106,74 @@ export class BrowserRecorder {
             }, { once: true });
             run.state = "recording";
             this.onState(run.state);
-            run.timeout = window.setTimeout(() => this.stop(), 20_000);
+            if (silenceMs) this.watchSilence(run, { silenceMs, onSpeech, onNoSpeech, onManual });
+            run.timeout = window.setTimeout(() => {
+                if (silenceMs && !run.heardSpeech) {
+                    this.cancel();
+                    onNoSpeech?.();
+                } else this.stop();
+            }, 20_000);
         } catch (error) {
             const wasCancelled = run.cancelled;
             this.cleanup(run);
             if (!wasCancelled) this.onError(microphoneError(error));
+        }
+    }
+
+    watchSilence(run, { silenceMs, onSpeech, onNoSpeech, onManual }) {
+        const AudioContext = window.AudioContext ?? window.webkitAudioContext;
+        if (!AudioContext) {
+            onManual?.();
+            return;
+        }
+        try {
+            const context = new AudioContext();
+            run.analysis = context;
+            const source = context.createMediaStreamSource(run.stream);
+            const analyser = context.createAnalyser();
+            analyser.fftSize = 1024;
+            source.connect(analyser);
+            const samples = new Uint8Array(analyser.fftSize);
+            const started = performance.now();
+            let noise = 0.004;
+            let speechFrames = 0;
+            let lastSpeech = started;
+            const manual = () => {
+                clearInterval(run.silenceMonitor);
+                if (this.current === run && !run.cancelled) onManual?.();
+            };
+            run.silenceMonitor = window.setInterval(() => {
+                if (this.current !== run || run.state !== "recording") return;
+                const now = performance.now();
+                if (context.state !== "running") {
+                    if (now - started > 1000) manual();
+                    return;
+                }
+                analyser.getByteTimeDomainData(samples);
+                let energy = 0;
+                for (const sample of samples) energy += ((sample - 128) / 128) ** 2;
+                const volume = Math.sqrt(energy / samples.length);
+                const threshold = Math.max(0.013, noise * 3);
+                if (volume >= threshold) {
+                    lastSpeech = now;
+                    speechFrames += 1;
+                    if (speechFrames >= 3 && !run.heardSpeech) {
+                        run.heardSpeech = true;
+                        onSpeech?.();
+                    }
+                } else {
+                    speechFrames = 0;
+                    noise = (noise * 0.96) + (volume * 0.04);
+                }
+                if (run.heardSpeech && now - lastSpeech >= silenceMs) this.stop();
+                if (!run.heardSpeech && now - started >= 9000) {
+                    this.cancel();
+                    onNoSpeech?.();
+                }
+            }, 55);
+            void context.resume().catch(manual);
+        } catch {
+            onManual?.();
         }
     }
 
@@ -161,6 +224,8 @@ export class BrowserRecorder {
 
     cleanup(run) {
         clearTimeout(run.timeout);
+        clearInterval(run.silenceMonitor);
+        if (run.analysis) void run.analysis.close().catch(() => {});
         run.stream?.getTracks().forEach(track => track.stop());
         if (this.current === run) {
             this.current = null;

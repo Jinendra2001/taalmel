@@ -53,6 +53,30 @@
                     <div id="dashboard" class="dashboard" aria-label="Event workspace"></div>
                 </div>
                 <section class="voice-panel card" id="voice-panel" aria-labelledby="voice-heading" hidden>
+                    <section class="assistant" id="voice-assistant" aria-labelledby="assistant-heading"
+                             data-greeting-url="{% static 'operations/assistant-welcome.mp3' %}" hidden>
+                        <header class="assistant-heading">
+                            <h2 id="assistant-heading" tabindex="-1">Voice Assistant</h2>
+                            <button class="button button-secondary button-small" id="assistant-stop" type="button">Stop</button>
+                        </header>
+                        <p class="assistant-state" id="assistant-state" role="status"></p>
+                        <ol class="assistant-transcript" id="assistant-transcript" role="log" aria-label="Voice conversation"></ol>
+                        <div class="assistant-controls">
+                            <button class="button button-secondary button-small" id="assistant-mic" type="button">Mute mic</button>
+                            <button class="button button-secondary button-small" id="assistant-sound" type="button">Mute audio</button>
+                            <button class="button button-primary button-small" id="assistant-done" type="button" hidden>Done speaking</button>
+                        </div>
+                        <label class="assistant-silence">
+                            Wait after speech
+                            <select id="assistant-silence">
+                                <option value="900">0.9 s</option>
+                                <option value="1500" selected>1.5 s</option>
+                                <option value="2500">2.5 s</option>
+                            </select>
+                        </label>
+                    </section>
+                    <audio id="playback" controls preload="none" aria-label="Spoken response" aria-describedby="reply-playback-status" hidden></audio>
+                    <p id="reply-playback-status" class="voice-status" role="status" hidden></p>
                     <div class="voice-heading">
                         <div>
                             <h2 id="voice-heading">Voice desk</h2>
@@ -78,8 +102,6 @@
                     </form>
                     <button class="voice-example quiet-button" id="voice-example" type="button"></button>
                     <div class="voice-result" id="voice-result" aria-live="polite" hidden></div>
-                    <audio id="playback" controls preload="none" aria-label="Spoken response" aria-describedby="reply-playback-status" hidden></audio>
-                    <p id="reply-playback-status" class="voice-status" role="status" hidden></p>
                 </section>
             </div>
         </main>

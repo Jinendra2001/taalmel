@@ -1,4 +1,5 @@
 import { BrowserRecorder, clipFilename, microphoneAvailability } from "./media.js";
+import { VoiceAssistant } from "./assistant.js";
 import { analyticsMarkup, journalMarkup } from "./insights.js";
 
 const byId = id => document.getElementById(id);
@@ -57,6 +58,7 @@ let dialogSubmit;
 let activeVoiceProposal;
 let updating = false;
 let recordingContext;
+let recordingAssistant;
 let replaying = false;
 const offlineActions = new Set(["ack", "start", "done", "update", "block", "clear_block"]);
 const queuePrefix = "taalmel-pending:";
@@ -159,6 +161,7 @@ function saveViewLink() {
 
 function resetVoiceContext() {
     voiceContextVersion += 1;
+    assistant.stop();
     recorder.cancel();
     haltPlayback();
     textEntry.value = "";
@@ -579,7 +582,8 @@ function preference(data) {
 
 function renderVoiceContext(data) {
     const ask = askingInsights();
-    const hidden = actionState.view === "input-log" || (actionState.view === "analytics" && !ask);
+    const active = Boolean(assistant.current);
+    const hidden = !active && (actionState.view === "input-log" || (actionState.view === "analytics" && !ask));
     const current = taskSelect.value;
     const tasks = list(data.tasks);
     if (![...taskSelect.options].slice(1).every((option, index) => option.value === String(tasks[index]?.id))
@@ -588,15 +592,17 @@ function renderVoiceContext(data) {
             `<option value="${esc(task.id)}">${esc(task.title)}</option>`).join("");
         if ([...taskSelect.options].some(option => option.value === current)) taskSelect.value = current;
     }
-    byId("voice-task-field").hidden = ask || data.role === "client" || !tasks.length;
+    byId("voice-task-field").hidden = active || ask || data.role === "client" || !tasks.length;
     const example = ask ? ""
         : data.role === "worker" ? "Gaadi late hai. Couple shaam 6:10 tak lobby pahunch jayega."
         : data.role === "client" ? "Stage ka design alag hai."
             : "Are we on schedule for the entrance?";
-    byId("voice-heading").textContent = ask ? "Ask AI" : data.role === "client" ? "Request a change" : "Voice desk";
+    byId("voice-heading").textContent = active ? "Type instead"
+        : ask ? "Ask AI" : data.role === "client" ? "Request a change" : "Voice desk";
     byId("voice-copy").textContent = ask ? "Speak or type a question about this event."
         : data.role === "client" ? "Your planner reviews each request." : "Ask what’s next or report a change.";
-    byId("voice-entry-label").textContent = ask ? "Your question" : "Type an update or question";
+    byId("voice-copy").hidden = active;
+    byId("voice-entry-label").textContent = active ? "Message" : ask ? "Your question" : "Type an update or question";
     byId("voice-example").textContent = `Try “${example}”`;
     byId("voice-example").dataset.example = example;
     byId("voice-example").hidden = !example;
@@ -605,6 +611,8 @@ function renderVoiceContext(data) {
     voicePanel.hidden = hidden;
     voicePanel.parentElement.classList.toggle("voice-hidden", hidden);
     voicePanel.parentElement.classList.toggle("insight-asking", ask);
+    voicePanel.parentElement.classList.toggle("assistant-active", active);
+    byId("assistant-entry")?.setAttribute("aria-expanded", String(active));
     setRecordControl(recorder.state);
     if (!actionState.submitting && recorder.state === "idle") {
         if (trialRemaining === 0) voiceStatus("Both demo turns have been used.");
@@ -636,9 +644,11 @@ function render(data) {
         : viewName;
     const meta = [data.event.venue, formatDate(data.event.date)].filter(Boolean).join(" · ");
     byId("page-header").innerHTML = `<div><h1>${esc(heading)}</h1>${meta ? `<p>${esc(meta)}</p>` : ""}</div>
-        ${data.role === "manager" && !["analytics", "input-log"].includes(actionState.view) ? `<div class="inline-actions">
-            ${actionState.view === "overview" ? button("Arrange overview", "arrange") : ""}
-            ${button("Ask or report", "voice-focus", "", { primary: true, small: false })}</div>` : ""}`;
+        <div class="inline-actions">
+            ${data.role === "manager" && actionState.view === "overview" ? button("Arrange overview", "arrange") : ""}
+            <button type="button" class="button button-primary" id="assistant-entry" data-action="assistant-start"
+                    aria-controls="voice-assistant" aria-expanded="false"><span class="mic-icon" aria-hidden="true"></span>Voice Assistant</button>
+        </div>`;
     renderDashboard(data);
     renderVoiceContext(data);
     document.title = `${heading} · Taalmel`;
@@ -660,6 +670,8 @@ function setRecordControl(state) {
     element.disabled = actionState.submitting || state === "starting" || state === "stopping"
         || (trialRemaining === 0 && !recording) || !hasVoiceRecognition();
     byId("send-text").disabled = actionState.submitting || trialRemaining === 0 || state !== "idle";
+    byId("assistant-done").disabled = !recording;
+    byId("assistant-mic").disabled = trialRemaining === 0;
     updateTrialControls();
     byId("record-label").textContent = recording ? "Stop and review" : state === "starting" ? "Opening mic…" : "Start recording";
     byId("cancel-recording").hidden = state !== "recording" && state !== "starting";
@@ -668,8 +680,11 @@ function setRecordControl(state) {
     if (state === "stopping") voiceStatus("Finishing your clip…");
 }
 
-function currentVoiceContext() {
+function currentVoiceContext(session = null) {
     const context = { event_id: availableEventId(), task_id: taskSelect.value || null, language: "auto" };
+    if (session) {
+        return { ...context, assistant: "1", assistant_role: actionState.snapshot?.role, assistant_context: session.topic || null };
+    }
     return askingInsights() ? { ...context, task_id: null, mode: "insights" } : context;
 }
 
@@ -715,6 +730,7 @@ function memberField(task, current = "") {
 }
 
 function openDialog({ heading, description = "", fields = "", label = "Confirm", submit }) {
+    if (recordingAssistant) assistant.pauseMicrophone("Microphone muted while you review this change.");
     activeVoiceProposal = null;
     byId("dialog-heading").textContent = heading;
     byId("dialog-description").textContent = description;
@@ -742,7 +758,7 @@ function readback(response, fallback = "", language = "en-IN") {
     };
 }
 
-function proposalReview(response, fromVoice) {
+function proposalReview(response, fromVoice, session) {
     const proposal = response.proposal;
     const task = list(actionState.snapshot?.tasks).find(item => item.id === Number(proposal.task_id));
     const proposalId = response.proposal_id ?? proposal.id;
@@ -776,13 +792,15 @@ function proposalReview(response, fromVoice) {
                 const confirmation = readback(result, result.answer ?? result.message ?? "Update saved", reply.language);
                 showResult(confirmation);
                 voiceStatus("Update saved.");
-                if (fromVoice) void speak(confirmation);
+                if (session) assistant.confirmed(session, confirmation);
+                else if (fromVoice) void speak(confirmation);
             };
         },
     });
     const initialFields = JSON.stringify(Object.fromEntries(new FormData(byId("review-form"))));
     activeVoiceProposal = { proposal, reply, initialFields };
-    if (fromVoice) void speak(reply, draftPlayback);
+    if (fromVoice && !session) void speak(reply, draftPlayback);
+    return reply;
 }
 
 function showResult(reply) {
@@ -792,9 +810,23 @@ function showResult(reply) {
     element.hidden = false;
 }
 
-function receiveUpdate(result, fromVoice) {
+function showAssistantView(directive) {
+    const data = actionState.snapshot;
+    if (!directive?.view || !menus[data.role]?.some(([view]) => view === directive.view)) return;
+    actionState.view = directive.view;
+    if (directive.view === "analytics") insights.ask = Boolean(directive.ask);
+    saveViewLink();
+    render(data);
+    refreshDashboardData(data);
+    const heading = byId("page-header").querySelector("h1");
+    heading.tabIndex = -1;
+    heading.focus();
+}
+
+function receiveUpdate(result, fromVoice, session) {
     applyResponse(result);
-    const reply = readback(result, result.answer ?? result.clarification);
+    if (session) showAssistantView(result.assistant);
+    let reply = readback(result, result.answer ?? result.clarification);
     if (result.insight && askingInsights()) {
         insights.report = {
             detail: result.insight,
@@ -808,7 +840,7 @@ function receiveUpdate(result, fromVoice) {
         renderDashboard(actionState.snapshot);
         voiceStatus("Answer ready in Analytics.");
     } else if (result.proposal) {
-        proposalReview(result, fromVoice);
+        reply = proposalReview(result, fromVoice, session);
         voiceStatus("Review the draft before saving.");
     } else if (result.clarification) {
         showResult(reply);
@@ -821,10 +853,17 @@ function receiveUpdate(result, fromVoice) {
         showResult(reply);
         voiceStatus("Answer ready.");
     }
+    if (session) return {
+        heard: result.transcript,
+        topic: result.assistant?.topic,
+        reply,
+        review: Boolean(result.proposal),
+        player: result.proposal ? draftPlayback : playback,
+    };
     if (fromVoice && !result.proposal && reply.text) void speak(reply);
 }
 
-async function sendUpdate(path, payload, message) {
+async function sendUpdate(path, payload, message, session = null) {
     if (actionState.submitting || trialRemaining === 0 || recorder.state !== "idle") return;
     const fromVoice = path === "/api/voice/";
     const context = fromVoice ? Object.fromEntries(payload) : payload;
@@ -832,36 +871,93 @@ async function sendUpdate(path, payload, message) {
     const requestEvent = String(context.event_id ?? availableEventId());
     const version = voiceContextVersion;
     const appliesHere = () => requestEvent === String(availableEventId()) && version === voiceContextVersion
-        && (mode !== "insights" || askingInsights());
+        && (mode !== "insights" || askingInsights()) && (!session || assistant.isCurrent(session));
+    if (session) assistant.processing(session);
     haltPlayback();
     actionState.submitting = true;
     setRecordControl(recorder.state);
     voiceStatus(message);
+    let delivered;
     try {
         const result = await api(path, payload);
         if (!appliesHere()) return false;
-        receiveUpdate(result, fromVoice);
+        delivered = receiveUpdate(result, fromVoice, session);
         return true;
     } catch (error) {
         if (!appliesHere()) return false;
-        voiceStatus(error.message === "Failed to fetch" ? "Connection lost. Your update hasn’t been saved. Retry when you’re online." : error.message, true);
+        const message = error.message === "Failed to fetch" ? "Connection lost. Try again when you’re online." : error.message;
+        voiceStatus(message, true);
+        if (session) assistant.captureError(session, message);
         return false;
     } finally {
         actionState.submitting = false;
         setRecordControl(recorder.state);
+        if (delivered) assistant.delivered(session, delivered);
     }
 }
 
 const recorder = new BrowserRecorder({
     onState: setRecordControl,
-    onError: message => voiceStatus(message, true),
+    onError: message => {
+        voiceStatus(message, true);
+        if (recordingAssistant) assistant.captureError(recordingAssistant, message);
+        recordingAssistant = null;
+    },
     onClip: blob => {
+        const session = recordingAssistant;
+        recordingAssistant = null;
         const payload = new FormData();
         payload.append("audio", blob, clipFilename(blob));
         for (const [name, value] of Object.entries(recordingContext ?? currentVoiceContext())) {
             if (value != null) payload.append(name, value);
         }
-        void sendUpdate("/api/voice/", payload, payload.get("mode") === "insights" ? "Listening to your question…" : "Listening to your update…");
+        const message = session || payload.get("mode") === "insights" ? "Processing your voice…" : "Listening to your update…";
+        void sendUpdate("/api/voice/", payload, message, session);
+    },
+});
+
+const assistantPanel = byId("voice-assistant");
+const assistant = new VoiceAssistant({
+    panel: assistantPanel,
+    greeting: {
+        text: "Hi, I’m Taalmel. What would you like to know?",
+        url: assistantPanel.dataset.greetingUrl,
+    },
+    play: speak,
+    stopAudio: haltPlayback,
+    listen(session, silenceMs) {
+        haltPlayback();
+        recordingContext = currentVoiceContext(session);
+        recordingAssistant = session;
+        void recorder.start({
+            silenceMs,
+            onSpeech: () => {
+                if (assistant.isCurrent(session)) assistant.setState("listening", "Listening. Pause when you’re done.");
+            },
+            onNoSpeech: () => {
+                recordingAssistant = null;
+                assistant.captureError(session, "No speech heard. Tap Listen now to try again.");
+            },
+            onManual: () => {
+                if (assistant.isCurrent(session)) assistant.setState("listening", "Tap Done speaking when you finish.");
+            },
+        });
+    },
+    cancelMic() {
+        if (!recordingAssistant) return;
+        recordingAssistant = null;
+        recorder.cancel();
+    },
+    sendNow: () => recorder.stop(),
+    availability() {
+        if (document.visibilityState !== "visible") return "Bring Taalmel back to the foreground to listen.";
+        if (trialRemaining === 0) return "Both demo turns have been used.";
+        if (!hasVoiceRecognition()) return "Voice transcription is unavailable here. Type below.";
+        if (dialog.open) return "Finish reviewing the draft to continue.";
+        return microphoneAvailability();
+    },
+    onChange() {
+        if (actionState.snapshot) renderVoiceContext(actionState.snapshot);
     },
 });
 
@@ -895,11 +991,13 @@ function browserReadback(run) {
         if (activePlayback !== run) return;
         run.utterance = null;
         playbackStatus(player);
+        run.finish();
     });
     utterance.addEventListener("error", () => {
         if (activePlayback !== run) return;
         run.utterance = null;
         playbackStatus(player, "Playback couldn’t start. Use Read aloud to try again.", true);
+        run.finish();
     });
     try {
         run.utterance = utterance;
@@ -917,15 +1015,16 @@ function haltPlayback() {
     if (!run) return;
     activePlayback = null;
     const { player } = run;
-    if (run.url) {
+    if (run.media) {
         player.pause();
         player.removeAttribute("src");
         player.load();
         player.hidden = true;
-        URL.revokeObjectURL(run.url);
     }
+    if (run.url) URL.revokeObjectURL(run.url);
     if (run.utterance) window.speechSynthesis?.cancel();
     playbackStatus(player);
+    run.finish();
 }
 
 function serverReadback(reply) {
@@ -951,23 +1050,48 @@ async function playAudio(run) {
         if (activePlayback !== run) return;
         if (error.name === "NotAllowedError") {
             playbackStatus(player, "Press Play to hear the reply.");
+            run.onBlocked?.();
         } else {
-            playbackStatus(player, "The audio couldn’t play. The reply is also shown in text.", true);
+            fallbackReadback(run);
         }
     } finally {
         run.playing = false;
     }
 }
 
-async function speak(reply, player = playback) {
+function fallbackReadback(run) {
+    if (activePlayback !== run || run.utterance) return;
+    if (run.media) {
+        run.media = false;
+        run.player.removeAttribute("src");
+        run.player.load();
+        run.player.hidden = true;
+    }
+    if (!browserReadback(run)) {
+        playbackStatus(run.player, "Audio is unavailable. You can read the reply above.", true);
+        run.finish();
+    }
+}
+
+async function speak(reply, player = playback, { onBlocked } = {}) {
     if (!reply?.text || recorder.state !== "idle" || (dialog.open && player !== draftPlayback)) return;
     if (activePlayback?.reply === reply && activePlayback.player === player) {
-        if (activePlayback.url) return playAudio(activePlayback);
+        if (activePlayback.media) return playAudio(activePlayback);
         if (activePlayback.preparing || activePlayback.utterance) return;
     }
     haltPlayback();
-    const run = { player, reply, preparing: true };
+    let finish;
+    const finished = new Promise(resolve => { finish = resolve; });
+    const run = { player, reply, preparing: true, finish, onBlocked };
     activePlayback = run;
+    if (reply.url) {
+        run.preparing = false;
+        run.media = true;
+        player.src = reply.url;
+        player.hidden = false;
+        void playAudio(run);
+        return finished;
+    }
     try {
         const audio = serverReadback(reply);
         if (audio) {
@@ -976,9 +1100,11 @@ async function speak(reply, player = playback) {
             if (activePlayback !== run) return;
             if (blob instanceof Blob && blob.size) {
                 run.url = URL.createObjectURL(blob);
+                run.media = true;
                 player.src = run.url;
                 player.hidden = false;
-                return playAudio(run);
+                void playAudio(run);
+                return finished;
             }
         }
     } catch {
@@ -986,9 +1112,8 @@ async function speak(reply, player = playback) {
     } finally {
         run.preparing = false;
     }
-    if (activePlayback === run && !browserReadback(run)) {
-        playbackStatus(player, "No voice for this reply is available on this device. The text is still visible.", true);
-    }
+    fallbackReadback(run);
+    return finished;
 }
 
 function focusVoice(id) {
@@ -1166,18 +1291,30 @@ const actionHandlers = {
     refresh: () => refresh({ force: true }),
     "close-dialog": closeDialog,
     "voice-focus": focusVoice,
-    "read-reply": () => speak(actionState.reply),
-    "read-insight": () => speak(insights.report?.reply),
+    "assistant-start": () => {
+        if (!assistant.current && recorder.state !== "idle") recorder.cancel();
+        assistant.start();
+    },
+    "read-reply": () => {
+        assistant.pauseMicrophone();
+        return speak(actionState.reply);
+    },
+    "read-insight": () => {
+        assistant.pauseMicrophone();
+        return speak(insights.report?.reply);
+    },
     "insight-mode": (id, data) => {
         if (!data || actionState.view !== "analytics" || insights.ask === (id === "ask")) return;
-        resetVoiceContext();
+        if (!assistant.current) resetVoiceContext();
         insights.ask = id === "ask";
         saveViewLink();
         render(data);
     },
     "insight-prompt": prompt => {
         if (!askingInsights()) return;
-        return sendUpdate("/api/propose/", { ...currentVoiceContext(), text: prompt }, "Checking the event data…");
+        if (assistant.current?.stage === "listening") assistant.pauseMicrophone();
+        const session = assistant.current;
+        return sendUpdate("/api/propose/", { ...currentVoiceContext(session), text: prompt }, "Checking the event data…", session);
     },
     "insight-reload": (_, data) => refreshInsights(data, { force: true }),
     "journal-reload": (_, data) => refreshJournal(data, { force: true }),
@@ -1305,7 +1442,7 @@ document.addEventListener("click", async event => {
     if (trigger.dataset.view && data) {
         const next = trigger.dataset.view;
         if (!(menus[data.role] ?? menus.worker).some(([view]) => next === view)) return;
-        if (next !== actionState.view && (askingInsights() || (next === "analytics" && insights.ask))) resetVoiceContext();
+        if (!assistant.current && next !== actionState.view && (askingInsights() || (next === "analytics" && insights.ask))) resetVoiceContext();
         actionState.view = next;
         saveViewLink();
         render(data);
@@ -1358,6 +1495,7 @@ dialog.addEventListener("close", () => {
         activeVoiceProposal = null;
         dialogSubmit = null;
         if (activePlayback?.player === draftPlayback) haltPlayback();
+        assistant.reviewClosed();
     }
 });
 
@@ -1365,11 +1503,18 @@ for (const player of [playback, draftPlayback]) {
     player.addEventListener("playing", () => {
         if (activePlayback?.player === player) playbackStatus(player);
     });
+    player.addEventListener("ended", () => {
+        if (activePlayback?.player === player) activePlayback.finish();
+    });
+    player.addEventListener("error", () => {
+        if (activePlayback?.player === player && activePlayback.media) fallbackReadback(activePlayback);
+    });
 }
 
 byId("record").addEventListener("click", () => {
     if (recorder.state === "recording") recorder.stop();
     else {
+        assistant.stop();
         haltPlayback();
         recordingContext = currentVoiceContext();
         void recorder.start();
@@ -1377,7 +1522,8 @@ byId("record").addEventListener("click", () => {
 });
 
 byId("cancel-recording").addEventListener("click", () => {
-    recorder.cancel();
+    if (recordingAssistant) assistant.pauseMicrophone();
+    else recorder.cancel();
     voiceStatus("Recording discarded.");
 });
 
@@ -1388,10 +1534,17 @@ byId("voice-form").addEventListener("submit", async event => {
         voiceStatus("Type a short update or question first.", true);
         return;
     }
-    const sent = await sendUpdate("/api/propose/", { ...currentVoiceContext(), text },
-        askingInsights() ? "Checking the event data…" : "Preparing your update…");
+    const session = assistant.current;
+    const sent = await sendUpdate("/api/propose/", { ...currentVoiceContext(session), text },
+        askingInsights() ? "Checking the event data…" : "Preparing your update…", session);
     if (sent && textEntry.value.trim() === text) textEntry.value = "";
 });
+
+for (const event of ["focus", "input"]) {
+    textEntry.addEventListener(event, () => {
+        if (recordingAssistant) assistant.pauseMicrophone();
+    });
+}
 
 byId("voice-example").addEventListener("click", event => {
     textEntry.value = event.currentTarget.dataset.example;
@@ -1407,8 +1560,12 @@ document.querySelector('form[action="/logout/"]')?.addEventListener("submit", ()
     }
 });
 window.addEventListener("pagehide", () => {
+    assistant.stop();
     recorder.cancel();
     haltPlayback();
+});
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") assistant.stop();
 });
 window.addEventListener("online", () => void refresh({ force: true }));
 window.addEventListener("offline", () => renderSync("Offline · last confirmed view", "stale"));
