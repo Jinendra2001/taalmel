@@ -471,11 +471,13 @@ def _operations_answer(question, data, event, tasks, forecast, report, mode):
     )
 
 
-def answer_insights(actor, event_id, text, *, local_only=False):
+def answer_insights(actor, event_id, text, *, local_only=False, report_hint=None):
     member = _member(actor, event_id)
     question = services.clean_text(text, limit=1000, required=True)
     published = member.role == Role.CLIENT
-    report, mode = _route(question, published, local_only=local_only)
+    allowed = PUBLISHED_REPORTS if published else OPERATIONS_REPORTS
+    report, mode = ((report_hint, "rules") if report_hint in allowed else
+                    _route(question, published, local_only=local_only))
     data, event, tasks, forecast = _report_data(actor, member.event_id)
     if published != (data["scope"] == "published"):
         raise services.DomainError("Your event role changed. Open Insights again.", 403)

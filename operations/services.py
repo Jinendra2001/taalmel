@@ -729,6 +729,12 @@ def next_task_answer(data):
     return f"{upcoming['title']} is next and scheduled to start at {upcoming['start']} IST."
 
 
+def remaining_minutes(snapshot, task):
+    forecast = task["forecast_finish"]
+    clock = snapshot["event"]["clock"]
+    return max(0, time_value(forecast) - time_value(clock)) if forecast and clock else None
+
+
 def answer(actor, text, event_id=None):
     data = snapshot(actor, event_id)
     cleaned = text.casefold()

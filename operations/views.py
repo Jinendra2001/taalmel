@@ -7,7 +7,7 @@ from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from . import input_journal, services, speech, trial
+from . import assistant, input_journal, services, speech, trial
 from .models import InputJournalEntry
 
 
@@ -101,11 +101,14 @@ def _readback(request, result, entry, message, language, *, slot="reply"):
         result["readback"]["token"] = trial.readback_token(request, entry, message, language, slot)
 
 
-def _input_details(user, event_id, task_id, language, mode):
+def _input_details(user, event_id, task_id, language, mode, data):
     member = services.access(user, event_id)
+    conversation = assistant.conversation_settings(data, member)
     mode = mode or input_journal.Mode.OPERATIONS
     if mode not in input_journal.Mode.values:
         raise services.DomainError("Choose operations or insights.")
+    if conversation is not None:
+        mode = input_journal.Mode.OPERATIONS
     if mode == input_journal.Mode.INSIGHTS:
         from .insights import INSIGHTS_ROLES
 
@@ -117,10 +120,16 @@ def _input_details(user, event_id, task_id, language, mode):
             raise services.DomainError("Use your approved milestone view.", 403)
         task_id = services.integer(task_id, "task", 1, 2**31 - 1)
         task = services.task_lookup(member, task_id)
-    return member, task, requested_language(language), mode
+    return member, task, requested_language(language), mode, conversation
 
 
-def _submit_input(request, entry, text, requested, detected_language):
+def _record_exchange(user, entry, kind, capture, answer, status, task_id):
+    with transaction.atomic():
+        services.log_exchange(user, entry.event_id, kind, capture, answer, task_id)
+        input_journal.finish(entry, status, answer, english=capture["english"], task_id=task_id)
+
+
+def _submit_input(request, entry, text, requested, detected_language, conversation):
     user = request.user
     local_only = hasattr(request, "public_trial")
     reply_language = speech.reply_language(requested, text, detected_language)
@@ -142,7 +151,18 @@ def _submit_input(request, entry, text, requested, detected_language):
         }
         if entry.source == input_journal.Source.VOICE:
             context["input_language"] = detected_language
-        reply = _interpret_result(user, text, current, context, entry, detected_language, local_only=local_only)
+        reply = None
+        if conversation is not None:
+            reply = assistant.answer(user, current, text, reply_language, conversation, local_only=local_only)
+        if reply is not None:
+            task_id = reply.pop("_task_id", entry.task_id)
+            capture = {"source": entry.source, "transcript": text, "english": "", "language": detected_language}
+            _record_exchange(user, entry, "ask", capture, reply["answer"], input_journal.Status.ANSWERED, task_id)
+            reply.update(ok=True, transcript=text, intent="ask", language=reply_language)
+        else:
+            reply = _interpret_result(user, text, current, context, entry, detected_language, local_only=local_only)
+            if conversation is not None:
+                reply["assistant"] = {"topic": conversation or None}
         message = reply.get("answer") or reply.get("clarification") or _draft_readback(reply)
 
     reply["input_language"] = detected_language
@@ -172,9 +192,7 @@ def _interpret_result(user, text, current, context, entry, detected_language, *,
     other = {"transcript": text, "intent": intent, "english": english, "language": context["language"]}
 
     def record_exchange(kind, answer, status, *, task_id=entry.task_id):
-        with transaction.atomic():
-            services.log_exchange(user, event_id, kind, capture, answer, task_id)
-            input_journal.finish(entry, status, answer, english=english, task_id=task_id)
+        _record_exchange(user, entry, kind, capture, answer, status, task_id)
 
     if intent == "clarify":
         clarification = parsed.get("clarification") or "Please say that again."
@@ -185,9 +203,7 @@ def _interpret_result(user, text, current, context, entry, detected_language, *,
         task_id = speech.arrival_task(text, current["tasks"])
         if task_id is not None:
             task = next(task for task in current["tasks"] if task["id"] == task_id)
-            estimated = task["forecast_finish"]
-            remaining = max(0, services.time_value(estimated) - services.time_value(current["event"]["clock"])) if estimated else None
-            answer = speech.arrival_reply(task, context["language"], remaining)
+            answer = speech.arrival_reply(task, context["language"], services.remaining_minutes(current, task))
         else:
             answer = services.answer(user, question, event_id)
         record_exchange("ask", answer, input_journal.Status.ANSWERED, task_id=task_id or entry.task_id)
@@ -239,8 +255,9 @@ def propose_view(request):
     received_at = timezone.now()
     data = json_payload(request)
     text = services.clean_text(data.get("text", ""), limit=600, required=True)
-    member, task, language, mode = _input_details(request.user, data.get("event_id"), data.get("task_id"),
-                                                  data.get("language"), data.get("mode"))
+    member, task, language, mode, conversation = _input_details(
+        request.user, data.get("event_id"), data.get("task_id"), data.get("language"), data.get("mode"), data,
+    )
     public_trial = hasattr(request, "public_trial")
     trial.spend_turn(request)
     detected_language = speech.input_language(text)
@@ -249,15 +266,17 @@ def propose_view(request):
     with input_journal.record_failures(entry):
         if not public_trial and (mode == input_journal.Mode.INSIGHTS or speech.provider_status()["text"] != "rules"):
             voice_quota(request.user)
-        return JsonResponse(_submit_input(request, entry, text, language, detected_language))
+        return JsonResponse(_submit_input(request, entry, text, language, detected_language, conversation))
 
 
 @require_POST
 @api_view
 def voice_view(request):
     received_at = timezone.now()
-    member, task, language, mode = _input_details(request.user, request.POST.get("event_id"), request.POST.get("task_id"),
-                                                  request.POST.get("language"), request.POST.get("mode"))
+    data = request.POST
+    member, task, language, mode, conversation = _input_details(
+        request.user, data.get("event_id"), data.get("task_id"), data.get("language"), data.get("mode"), data,
+    )
     recording = request.FILES.get("audio")
     if not recording or recording.size == 0:
         raise services.DomainError("Record a short clip to continue.")
@@ -275,7 +294,7 @@ def voice_view(request):
         input_journal.finish(entry, input_journal.Status.RECEIVED, transcript=raw,
                              language=detected_language)
         transcript = services.clean_text(raw, limit=600, required=True)
-        return JsonResponse(_submit_input(request, entry, transcript, language, detected_language))
+        return JsonResponse(_submit_input(request, entry, transcript, language, detected_language, conversation))
 
 
 @require_POST
