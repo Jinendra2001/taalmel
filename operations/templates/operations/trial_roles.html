@@ -9,7 +9,7 @@
 <article class="site-wrap demo-picker" aria-labelledby="trial-heading">
     <header class="editorial-lead">
         <h1 id="trial-heading">Try Taalmel at a Sangeet.</h1>
-        <p class="intro-copy">A transport delay can move the whole evening. Choose a role and see what changes when you speak to Taalmel.</p>
+        <p class="intro-copy">Choose a role, then start the voice assistant. Taalmel greets you, listens for your question, and speaks back.</p>
     </header>
 
     <div class="demo-allowance">
@@ -27,8 +27,8 @@
         <form class="demo-role" method="post" action="{% url 'demo_start' %}">
             {% csrf_token %}
             <h2>Worker</h2>
-            <p>Report when the couple will arrive and review what Taalmel heard.</p>
-            <p class="demo-prompt">“Transport handover expected at 18:10.”</p>
+            <p>Ask when the car will arrive, or report a new time and review it before saving.</p>
+            <p class="demo-prompt" lang="hi-IN">“कितना time लगेगा गाड़ी आने में?”</p>
             <button class="site-button site-button-dark" type="submit" name="role" value="worker">Try as worker <span aria-hidden="true">↗</span></button>
         </form>
         <form class="demo-role" method="post" action="{% url 'demo_start' %}">
@@ -41,8 +41,8 @@
         <form class="demo-role" method="post" action="{% url 'demo_start' %}">
             {% csrf_token %}
             <h2>Client</h2>
-            <p>Ask what time the planner last published and when you’ll get another update.</p>
-            <p class="demo-prompt">“When is the next check-in?”</p>
+            <p>Hear the planner’s latest update, then ask to see the published details.</p>
+            <p class="demo-prompt">“Tell me what’s going on.”</p>
             <button class="site-button site-button-dark" type="submit" name="role" value="client">Try as client <span aria-hidden="true">↗</span></button>
         </form>
     </div>

@@ -48,8 +48,8 @@ The manager can also use **Resources** to record a spend commitment and mark a r
 ## Microphone and playback
 
 - Open the hosted HTTPS URL or a localhost URL on the same device. Check browser site permission and the operating system’s microphone permission. For a phone on a different device, use the hosted HTTPS URL. An ordinary HTTP LAN address generally cannot request microphone access.
-- In the **Voice desk**, press **Start recording**, speak a short question or update, and press **Stop and review**. Capture stops after 20 seconds. Taalmel detects the language and uses it for spoken replies where supported. An update still asks for review and confirmation.
-- Try “कितना टाइम लगेगा गाड़ी आने में?” on the Worker view or “अगला अपडेट कब मिलेगा?” on the Client view. The owner and manager can see the saved transcript and detected language in the **Input log**.
+- Start the voice assistant to hear the welcome and ask a question. It listens for a short turn, speaks the answer, and can listen again while the workspace is open and active. Use the recording controls when you want to send a turn manually. Taalmel detects the language and uses it for spoken replies where supported. An update still asks for review and confirmation.
+- Try “कितना टाइम लगेगा गाड़ी आने में?” as Worker. As Client, ask “Tell me what’s going on,” then say “Show me the details” to open the planner’s published view. The owner and manager can see the saved transcript and detected language in the **Input log**.
 - For noisy spaces, bring the mic closer and say the task and time clearly. The recorder requests browser echo cancellation and noise suppression where supported. Recognition of mixed speech varies with speakers, site noise, and audio format.
 - Use a reply’s audio controls if the browser requires a tap. Text stays available for every reply. Typed input is available when the browser denies microphone access or the speech provider can’t transcribe the recording.
 
