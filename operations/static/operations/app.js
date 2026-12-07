@@ -6,7 +6,6 @@ const dashboard = byId("dashboard");
 const dialog = byId("review-dialog");
 const textEntry = byId("voice-text");
 const taskSelect = byId("voice-task");
-const language = byId("voice-language");
 const voicePanel = byId("voice-panel");
 const playback = byId("playback");
 const draftPlayback = byId("draft-playback");
@@ -43,8 +42,10 @@ const linkedEvent = pageParams.get("event_id");
 const actionState = {
     snapshot: null, view: pageParams.get("view") || "overview",
     event: /^[1-9][0-9]*$/.test(linkedEvent ?? "") ? linkedEvent : null, signature: "",
-    response: "", responseLanguage: "", scenario: null, audioUrl: null, playbackVersion: 0, submitting: false,
+    reply: null, scenario: null, submitting: false,
 };
+const trialAudio = new Map();
+let activePlayback;
 let trialRemaining = trialCounter ? Number(trialCounter.dataset.remaining) : null;
 let insights = { ask: false };
 let journal = { entries: [] };
@@ -163,7 +164,7 @@ function resetVoiceContext() {
     textEntry.value = "";
     taskSelect.value = "";
     byId("voice-result").hidden = true;
-    actionState.response = "";
+    actionState.reply = null;
     const unavailable = microphoneAvailability();
     voiceStatus(unavailable || "Record a clip up to 20 seconds.", Boolean(unavailable));
 }
@@ -658,7 +659,7 @@ function setRecordControl(state) {
     element.setAttribute("aria-pressed", String(recording));
     element.disabled = actionState.submitting || state === "starting" || state === "stopping"
         || (trialRemaining === 0 && !recording) || !hasVoiceRecognition();
-    byId("send-text").disabled = actionState.submitting || trialRemaining === 0;
+    byId("send-text").disabled = actionState.submitting || trialRemaining === 0 || state !== "idle";
     updateTrialControls();
     byId("record-label").textContent = recording ? "Stop and review" : state === "starting" ? "Opening mic…" : "Start recording";
     byId("cancel-recording").hidden = state !== "recording" && state !== "starting";
@@ -668,7 +669,7 @@ function setRecordControl(state) {
 }
 
 function currentVoiceContext() {
-    const context = { event_id: availableEventId(), task_id: taskSelect.value || null, language: language.value };
+    const context = { event_id: availableEventId(), task_id: taskSelect.value || null, language: "auto" };
     return askingInsights() ? { ...context, task_id: null, mode: "insights" } : context;
 }
 
@@ -733,15 +734,25 @@ function closeDialog() {
     else dialog.removeAttribute("open");
 }
 
-function proposalReview(response) {
+function readback(response, fallback = "", language = "en-IN") {
+    return {
+        text: response.readback?.text || fallback,
+        language: response.readback?.language || response.language || language,
+        token: response.readback?.token,
+    };
+}
+
+function proposalReview(response, fromVoice) {
     const proposal = response.proposal;
     const task = list(actionState.snapshot?.tasks).find(item => item.id === Number(proposal.task_id));
     const proposalId = response.proposal_id ?? proposal.id;
     const intent = proposal.intent ?? proposal.action;
+    const reply = readback(response, describeDraft(proposal));
     const fields = [];
     if (response.transcript) {
         fields.push(`<p class="section-note"><strong>Heard</strong> “${esc(response.transcript)}”</p>`);
     }
+    if (response.readback?.text) fields.push(`<p lang="${displayLanguage(reply.text)}">${esc(reply.text)}</p>`);
     if (proposal.eta || ["eta", "correct_eta"].includes(intent)) {
         fields.push(textField("Expected finish (IST)", "eta", proposal.eta || "", { type: "time", required: true }));
     }
@@ -760,66 +771,76 @@ function proposalReview(response) {
         label: ["client_request", "request"].includes(intent) ? "Send request" : "Confirm update",
         submit: async values => {
             const result = await api("/api/confirm/", { ...values, proposal_id: proposalId });
-            applyResponse(result);
-            showResult(result.answer ?? result.message ?? "Update saved", true, result.language);
-            voiceStatus("Update saved.");
+            return () => {
+                applyResponse(result);
+                const confirmation = readback(result, result.answer ?? result.message ?? "Update saved", reply.language);
+                showResult(confirmation);
+                voiceStatus("Update saved.");
+                if (fromVoice) void speak(confirmation);
+            };
         },
     });
-    activeVoiceProposal = proposal;
+    const initialFields = JSON.stringify(Object.fromEntries(new FormData(byId("review-form"))));
+    activeVoiceProposal = { proposal, reply, initialFields };
+    if (fromVoice) void speak(reply, draftPlayback);
 }
 
-function showResult(message, speak = false, locale = language.value) {
-    actionState.response = message;
-    actionState.responseLanguage = locale;
+function showResult(reply) {
+    actionState.reply = reply;
     const element = byId("voice-result");
-    element.innerHTML = `<p>${esc(message)}</p>${speak ? '<button class="action-link" type="button" data-action="read-reply">Read aloud</button>' : ""}`;
+    element.innerHTML = `<p lang="${displayLanguage(reply.text)}">${esc(reply.text)}</p><button class="action-link" type="button" data-action="read-reply">Read aloud</button>`;
     element.hidden = false;
 }
 
-function receiveUpdate(result) {
+function receiveUpdate(result, fromVoice) {
     applyResponse(result);
+    const reply = readback(result, result.answer ?? result.clarification);
     if (result.insight && askingInsights()) {
         insights.report = {
             detail: result.insight,
-            answer: result.answer,
+            answer: reply.text,
+            answerLanguage: displayLanguage(reply.text),
+            reply,
             question: result.transcript,
-            locale: result.language ?? language.value,
             asOf: result.insight.event_clock ?? insights.data?.event?.clock ?? actionState.snapshot.event.clock,
         };
         byId("voice-result").hidden = true;
         renderDashboard(actionState.snapshot);
         voiceStatus("Answer ready in Analytics.");
     } else if (result.proposal) {
-        proposalReview(result);
+        proposalReview(result, fromVoice);
         voiceStatus("Review the draft before saving.");
     } else if (result.clarification) {
-        showResult(result.clarification, true, result.language);
+        showResult(reply);
         voiceStatus("The update needs clarification.");
     } else if (result.answer) {
         if (result.preview) {
             actionState.scenario = result.preview;
             render(actionState.snapshot);
         }
-        showResult(result.answer, true, result.language);
+        showResult(reply);
         voiceStatus("Answer ready.");
     }
+    if (fromVoice && !result.proposal && reply.text) void speak(reply);
 }
 
 async function sendUpdate(path, payload, message) {
-    if (actionState.submitting || trialRemaining === 0) return;
-    const context = payload instanceof FormData ? Object.fromEntries(payload) : payload;
+    if (actionState.submitting || trialRemaining === 0 || recorder.state !== "idle") return;
+    const fromVoice = path === "/api/voice/";
+    const context = fromVoice ? Object.fromEntries(payload) : payload;
     const mode = context.mode;
     const requestEvent = String(context.event_id ?? availableEventId());
     const version = voiceContextVersion;
-    const appliesHere = () => requestEvent === String(availableEventId())
-        && (mode !== "insights" || (version === voiceContextVersion && askingInsights()));
+    const appliesHere = () => requestEvent === String(availableEventId()) && version === voiceContextVersion
+        && (mode !== "insights" || askingInsights());
+    haltPlayback();
     actionState.submitting = true;
     setRecordControl(recorder.state);
     voiceStatus(message);
     try {
         const result = await api(path, payload);
         if (!appliesHere()) return false;
-        receiveUpdate(result);
+        receiveUpdate(result, fromVoice);
         return true;
     } catch (error) {
         if (!appliesHere()) return false;
@@ -844,77 +865,129 @@ const recorder = new BrowserRecorder({
     },
 });
 
-function browserReadback(message, locale, version, status) {
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
-    const letters = message.match(/\p{Letter}/gu) ?? [];
-    const source = letters.some(letter => /\p{Script=Devanagari}/u.test(letter)) ? "hi"
-        : letters.some(letter => /\p{Script=Bengali}/u.test(letter)) ? "bn"
-        : /[a-z]/i.test(message) ? "en" : "";
-    const prefix = locale === "hinglish" ? "hi" : locale.split("-")[0].toLowerCase();
-    if (prefix !== source) return false;
-    const voices = speechSynthesis.getVoices().filter(voice => voice.localService);
-    const voice = voices.find(item => item.lang.toLowerCase() === locale.toLowerCase())
+function displayLanguage(text) {
+    if (/\p{Script=Devanagari}/u.test(text)) return "hi-IN";
+    if (/\p{Script=Bengali}/u.test(text)) return "bn-IN";
+    return "en-IN";
+}
+
+function playbackStatus(player, message = "", error = false) {
+    const element = byId(player === draftPlayback ? "draft-playback-status" : "reply-playback-status");
+    element.textContent = message;
+    element.classList.toggle("error", error);
+    element.hidden = !message;
+}
+
+function browserReadback(run) {
+    const { player, reply } = run;
+    const synth = window.speechSynthesis;
+    if (!synth || !window.SpeechSynthesisUtterance) return false;
+    const locale = displayLanguage(reply.text).toLowerCase();
+    const prefix = locale.split("-")[0];
+    const voices = synth.getVoices().filter(voice => voice.localService);
+    const voice = voices.find(item => item.lang.toLowerCase() === locale)
         ?? voices.find(item => item.lang.toLowerCase().split("-")[0] === prefix);
     if (!voice) return false;
+    const utterance = new SpeechSynthesisUtterance(reply.text);
+    utterance.lang = voice.lang;
+    utterance.voice = voice;
+    utterance.addEventListener("end", () => {
+        if (activePlayback !== run) return;
+        run.utterance = null;
+        playbackStatus(player);
+    });
+    utterance.addEventListener("error", () => {
+        if (activePlayback !== run) return;
+        run.utterance = null;
+        playbackStatus(player, "Playback couldn’t start. Use Read aloud to try again.", true);
+    });
     try {
-        const utterance = new SpeechSynthesisUtterance(message);
-        utterance.lang = voice.lang;
-        utterance.voice = voice;
-        utterance.addEventListener("error", () => {
-            if (version === actionState.playbackVersion) {
-                status("Playback was unavailable. The text is still visible.", true);
-            }
-        });
-        speechSynthesis.speak(utterance);
-        status("Reading with a voice on this device.");
+        run.utterance = utterance;
+        synth.speak(utterance);
+        playbackStatus(player, "Reading with a voice on this device.");
         return true;
     } catch {
+        run.utterance = null;
         return false;
     }
 }
 
 function haltPlayback() {
-    actionState.playbackVersion += 1;
-    for (const player of [playback, draftPlayback]) {
+    const run = activePlayback;
+    if (!run) return;
+    activePlayback = null;
+    const { player } = run;
+    if (run.url) {
         player.pause();
         player.removeAttribute("src");
+        player.load();
         player.hidden = true;
+        URL.revokeObjectURL(run.url);
     }
-    if (actionState.audioUrl) URL.revokeObjectURL(actionState.audioUrl);
-    actionState.audioUrl = null;
-    byId("draft-playback-status").hidden = true;
-    window.speechSynthesis?.cancel();
+    if (run.utterance) window.speechSynthesis?.cancel();
+    playbackStatus(player);
 }
 
-function draftPlaybackStatus(message, error = false) {
-    const element = byId("draft-playback-status");
-    element.textContent = message;
-    element.classList.toggle("error", error);
-    element.hidden = false;
+function serverReadback(reply) {
+    if (reply.token) {
+        if (!trialAudio.has(reply.token)) trialAudio.set(reply.token, api("/api/speak/", { token: reply.token }, { media: true }));
+        return trialAudio.get(reply.token);
+    }
+    if (!trialCounter && actionState.snapshot?.speech?.tts !== "none") {
+        return api("/api/speak/", { text: reply.text.slice(0, 600), language: reply.language }, { media: true });
+    }
+    return null;
 }
 
-async function speak(message, locale = language.value, player = playback) {
-    if (!message) return;
-    haltPlayback();
-    const version = actionState.playbackVersion;
-    const status = player === draftPlayback ? draftPlaybackStatus : voiceStatus;
-    if (trialCounter || actionState.snapshot?.speech?.tts === "none") {
-        if (!browserReadback(message, locale, version, status)) status("Spoken playback in this language is unavailable. You can read the text on screen.", true);
-        return;
-    }
+async function playAudio(run) {
+    const { player } = run;
+    if (!player.paused || run.playing) return;
+    run.playing = true;
     try {
-        const blob = await api("/api/speak/", { text: message.slice(0, 600), language: locale }, { media: true });
-        if (version !== actionState.playbackVersion) return;
-        if (!(blob instanceof Blob)) throw new Error("No audio was returned.");
-        actionState.audioUrl = URL.createObjectURL(blob);
-        player.src = actionState.audioUrl;
-        player.hidden = false;
-        await player.play().catch(() => {
-            if (version === actionState.playbackVersion) status("Press Play on the audio controls.");
-        });
+        if (player.ended) player.currentTime = 0;
+        await player.play();
+        if (activePlayback === run) playbackStatus(player);
+    } catch (error) {
+        if (activePlayback !== run) return;
+        if (error.name === "NotAllowedError") {
+            playbackStatus(player, "Press Play to hear the reply.");
+        } else {
+            playbackStatus(player, "The audio couldn’t play. The reply is also shown in text.", true);
+        }
+    } finally {
+        run.playing = false;
+    }
+}
+
+async function speak(reply, player = playback) {
+    if (!reply?.text || recorder.state !== "idle" || (dialog.open && player !== draftPlayback)) return;
+    if (activePlayback?.reply === reply && activePlayback.player === player) {
+        if (activePlayback.url) return playAudio(activePlayback);
+        if (activePlayback.preparing || activePlayback.utterance) return;
+    }
+    haltPlayback();
+    const run = { player, reply, preparing: true };
+    activePlayback = run;
+    try {
+        const audio = serverReadback(reply);
+        if (audio) {
+            playbackStatus(player, "Preparing audio…");
+            const blob = await audio;
+            if (activePlayback !== run) return;
+            if (blob instanceof Blob && blob.size) {
+                run.url = URL.createObjectURL(blob);
+                player.src = run.url;
+                player.hidden = false;
+                return playAudio(run);
+            }
+        }
     } catch {
-        if (version !== actionState.playbackVersion) return;
-        if (!browserReadback(message, locale, version, status)) status("Spoken playback in this language is unavailable. You can read the text on screen.", true);
+        // The text remains available while a device voice is tried below.
+    } finally {
+        run.preparing = false;
+    }
+    if (activePlayback === run && !browserReadback(run)) {
+        playbackStatus(player, "No voice for this reply is available on this device. The text is still visible.", true);
     }
 }
 
@@ -1093,8 +1166,8 @@ const actionHandlers = {
     refresh: () => refresh({ force: true }),
     "close-dialog": closeDialog,
     "voice-focus": focusVoice,
-    "read-reply": () => speak(actionState.response, actionState.responseLanguage),
-    "read-insight": () => speak(insights.report?.answer, insights.report?.locale),
+    "read-reply": () => speak(actionState.reply),
+    "read-insight": () => speak(insights.report?.reply),
     "insight-mode": (id, data) => {
         if (!data || actionState.view !== "analytics" || insights.ask === (id === "ask")) return;
         resetVoiceContext();
@@ -1117,8 +1190,11 @@ const actionHandlers = {
     },
     "read-draft": () => {
         if (!activeVoiceProposal) return;
+        const { proposal, reply, initialFields } = activeVoiceProposal;
         const editedFields = Object.fromEntries(new FormData(byId("review-form")));
-        void speak(describeDraft({ ...activeVoiceProposal, ...editedFields }), language.value, draftPlayback);
+        const current = JSON.stringify(editedFields) === initialFields ? reply
+            : readback({}, describeDraft({ ...proposal, ...editedFields }));
+        void speak(current, draftPlayback);
     },
     "advance-clock": () => reviewAction("advance_clock", {}, {
         heading: "Advance demo clock",
@@ -1259,9 +1335,11 @@ byId("review-form").addEventListener("submit", async event => {
     const errorMessage = byId("dialog-error");
     errorMessage.hidden = true;
     submit.disabled = true;
+    if (activePlayback?.player === draftPlayback) haltPlayback();
     try {
-        await dialogSubmit(values);
+        const afterClose = await dialogSubmit(values);
         closeDialog();
+        if (typeof afterClose === "function") afterClose();
     } catch (error) {
         errorMessage.textContent = error.message;
         errorMessage.hidden = false;
@@ -1271,7 +1349,23 @@ byId("review-form").addEventListener("submit", async event => {
     }
 });
 
-dialog.addEventListener("close", haltPlayback);
+byId("review-form").addEventListener("input", () => {
+    if (activePlayback?.player === draftPlayback) haltPlayback();
+});
+
+dialog.addEventListener("close", () => {
+    if (!dialog.open) {
+        activeVoiceProposal = null;
+        dialogSubmit = null;
+        if (activePlayback?.player === draftPlayback) haltPlayback();
+    }
+});
+
+for (const player of [playback, draftPlayback]) {
+    player.addEventListener("playing", () => {
+        if (activePlayback?.player === player) playbackStatus(player);
+    });
+}
 
 byId("record").addEventListener("click", () => {
     if (recorder.state === "recording") recorder.stop();
@@ -1304,7 +1398,7 @@ byId("voice-example").addEventListener("click", event => {
     textEntry.focus();
 });
 
-language.value = "en-IN";
+window.speechSynthesis?.getVoices();
 document.querySelector('form[action="/logout/"]')?.addEventListener("submit", () => {
     try {
         Object.keys(sessionStorage).filter(key => key.startsWith(queuePrefix)).forEach(key => sessionStorage.removeItem(key));

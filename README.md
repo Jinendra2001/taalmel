@@ -48,9 +48,10 @@ The manager can also use **Resources** to record a spend commitment and mark a r
 ## Microphone and playback
 
 - Open the hosted HTTPS URL or a localhost URL on the same device. Check browser site permission and the operating system’s microphone permission. For a phone on a different device, use the hosted HTTPS URL. An ordinary HTTP LAN address generally cannot request microphone access.
-- In the **Voice desk**, select the reply language, then press **Start recording** and speak a short update. Press **Stop and review** to send it. Capture stops after 20 seconds. If a correction is needed, edit the supported proposed fields or discard and retry; task ambiguity calls for choosing a task or speaking its name.
-- For noisy spaces, bring the mic closer, keep the utterance short and say the task and time clearly. The recorder requests browser echo cancellation and noise suppression where supported. The language selector controls the reply; automatic speech recognition can handle mixed-language input, and reliability varies with speakers, site noise and audio format.
-- Play a reply with its audio controls if the browser blocks autoplay. The draft review has its own player and reads the fields as edited. Local playback may use an installed device voice when the returned text matches that language. Typed text and action forms are available if permission is denied, the recording fails, or the provider is unavailable. Validate microphone permissions and playback on the actual device and browser used for the demo.
+- In the **Voice desk**, press **Start recording**, speak a short question or update, and press **Stop and review**. Capture stops after 20 seconds. Taalmel detects the language and uses it for spoken replies where supported. An update still asks for review and confirmation.
+- Try “कितना टाइम लगेगा गाड़ी आने में?” on the Worker view or “अगला अपडेट कब मिलेगा?” on the Client view. The owner and manager can see the saved transcript and detected language in the **Input log**.
+- For noisy spaces, bring the mic closer and say the task and time clearly. The recorder requests browser echo cancellation and noise suppression where supported. Recognition of mixed speech varies with speakers, site noise, and audio format.
+- Use a reply’s audio controls if the browser requires a tap. Text stays available for every reply. Typed input is available when the browser denies microphone access or the speech provider can’t transcribe the recording.
 
 ## Deploy the private repository on Render
 

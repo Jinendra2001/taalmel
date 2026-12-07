@@ -41,6 +41,15 @@ const istDate = new Intl.DateTimeFormat("en-IN", {
 const istTime = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit",
 });
+const languageNames = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(["en"], { type: "language" }) : null;
+
+function journalLanguage(code) {
+    const tag = String(code ?? "").toLowerCase();
+    if (tag === "hinglish" || tag === "hi-en") return "Hinglish";
+    if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/.test(tag) || tag === "und") return "";
+    const [language] = tag.split("-");
+    return languageNames?.of(language) ?? tag;
+}
 
 function stamp(value, esc) {
     if (!value) return "—";
@@ -161,7 +170,7 @@ function insightReport(report, data, helpers) {
     const recovery = detail.scenario;
     return card(detail.title ?? "Answer", `<div class="insight-answer">
         ${question ? `<p class="insight-question">“${esc(question)}”</p>` : ""}
-        <p class="insight-answer-text">${esc(answer)}</p>
+        <p class="insight-answer-text" lang="${esc(report.answerLanguage)}">${esc(answer)}</p>
         ${detail.view === "bar" && !published ? bars(detail.series, helpers, detail.metric === "wait") : ""}
         ${detail.view === "timetable" ? timetable(detail.rows, helpers, published) : ""}
         ${published && detail.requests ? requestList(detail.requests, helpers) : ""}
@@ -201,7 +210,7 @@ function journalEntry(entry, esc) {
     const confirmedBy = typeof entry.confirmed_by === "object" ? entry.confirmed_by?.name ?? entry.confirmed_by?.username : entry.confirmed_by;
     const source = { voice: "Voice", text: "Typed", typed: "Typed", action: "App action" }[entry.source] ?? entry.source ?? "Update";
     const role = { owner: "Owner", manager: "Manager", client: "Client", worker: "Crew member", lead: "Team lead" }[entry.role];
-    const context = [role, source, entry.mode === "insights" ? "Analytics question" : "", task].filter(Boolean);
+    const context = [role, source, journalLanguage(entry.language), entry.mode === "insights" ? "Analytics question" : "", task].filter(Boolean);
     return `<li class="journal-entry"><div class="journal-entry-heading">
         <div><strong>${esc(actor || entry.username || "Unknown contributor")}</strong><span>${context.map(esc).join(" · ")}</span></div>
         <span class="tone-chip ${journalTones[key] ?? ""}">${esc(status)}</span></div>

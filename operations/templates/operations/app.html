@@ -58,13 +58,6 @@
                             <h2 id="voice-heading">Voice desk</h2>
                             <p id="voice-copy">Ask a question or report an update.</p>
                         </div>
-                        <label class="language-picker"><span class="sr-only">Readback language</span>
-                            <select id="voice-language">
-                                <option value="hi-IN">हिन्दी</option>
-                                <option value="en-IN">English</option>
-                                <option value="bn-IN">বাংলা</option>
-                            </select>
-                        </label>
                     </div>
                     <label class="field voice-task-field" id="voice-task-field">
                         <span>Task context</span>
@@ -85,7 +78,8 @@
                     </form>
                     <button class="voice-example quiet-button" id="voice-example" type="button"></button>
                     <div class="voice-result" id="voice-result" aria-live="polite" hidden></div>
-                    <audio id="playback" controls preload="none" aria-label="Spoken response" hidden></audio>
+                    <audio id="playback" controls preload="none" aria-label="Spoken response" aria-describedby="reply-playback-status" hidden></audio>
+                    <p id="reply-playback-status" class="voice-status" role="status" hidden></p>
                 </section>
             </div>
         </main>
@@ -97,7 +91,7 @@
                 <button class="icon-button" type="button" data-action="close-dialog" aria-label="Close review">×</button>
             </div>
             <div id="dialog-fields" class="dialog-fields"></div>
-            <audio id="draft-playback" controls preload="none" aria-label="Spoken draft" hidden></audio>
+            <audio id="draft-playback" controls preload="none" aria-label="Spoken draft" aria-describedby="draft-playback-status" hidden></audio>
             <p id="draft-playback-status" class="voice-status" role="status" hidden></p>
             <p id="dialog-error" class="field-error" role="alert" hidden></p>
             <div class="dialog-footer">

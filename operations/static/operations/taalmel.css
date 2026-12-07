@@ -185,7 +185,6 @@ strong, b { font-weight: 650; }
 
 .voice-panel { position: sticky; top: 1rem; padding: .95rem 1rem; }
 .voice-heading { display: flex; justify-content: space-between; align-items: start; gap: .45rem; margin-bottom: .75rem; }
-.language-picker select { font-size: .77rem; width: max-content; max-width: 4.55rem; color: var(--ink); background: #f7f9f7; border: 1px solid var(--faint); border-radius: .35rem; padding: .21rem .18rem; }
 .field { display: grid; gap: .24rem; min-width: 0; }
 .field > span { color: var(--ink); font-size: .81rem; font-weight: 610; }
 .field input, .field select, .field textarea, .voice-entry textarea { width: 100%; min-width: 0; border-radius: .4rem; padding: .49rem .53rem; background: #fbfcfa; border: 1px solid #d8e1d9; color: var(--ink); font-size: .88rem; }
@@ -287,7 +286,7 @@ input::placeholder, textarea::placeholder { color: #5f7066; opacity: 1; }
     .metric strong { font-size: 1.28rem; }
     .list-tail { max-width: 61%; }
     .voice-status { font-size: .8rem; }
-    .field input, .field select, .field textarea, .voice-entry textarea, .language-picker select { font-size: 1rem; }
+    .field input, .field select, .field textarea, .voice-entry textarea { font-size: 1rem; }
 }
 @media (max-width: 490px) {
     .split-grid { grid-template-columns: minmax(0, 1fr); }
