@@ -26,13 +26,18 @@ export class VoiceAssistant {
         return Boolean(session && this.current === session);
     }
 
-    start(greeting = this.greeting) {
+    start(greeting = this.greeting, { textMode = false } = {}) {
         if (this.current) return this.panel.querySelector("h2").focus();
-        const session = { topic: "", stage: "greeting", micMuted: false, soundMuted: false, speechVersion: 0 };
+        const session = { topic: "", stage: "greeting", micMuted: textMode, soundMuted: false, speechVersion: 0 };
         this.current = session;
         this.transcript.replaceChildren();
         this.panel.hidden = false;
         this.addMessage("Assistant", greeting.text);
+        if (textMode) {
+            this.setState("ready", this.availability() || "Type your message, or tap Listen now to talk.");
+            this.onChange();
+            return;
+        }
         this.setState("greeting", "Playing the greeting…");
         this.onChange();
         this.panel.querySelector("h2").focus();

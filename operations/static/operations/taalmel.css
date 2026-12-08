@@ -258,10 +258,6 @@ input::placeholder, textarea::placeholder { color: #5f7066; opacity: 1; }
     .workspace { grid-template-columns: 10.1rem minmax(0, 1fr); }
     .content-grid, .content-grid.voice-hidden { grid-template-columns: minmax(0, 1fr); }
     .voice-panel { position: static; max-width: none; }
-    .role-worker .content-grid { grid-template-areas: "voice" "content"; }
-    .role-worker .content-grid.voice-hidden { grid-template-areas: "content"; }
-    .role-worker .voice-panel { grid-area: voice; }
-    .role-worker .page-content { grid-area: content; }
 }
 @media (max-width: 690px) {
     .workspace { display: block; }
@@ -366,4 +362,150 @@ input::placeholder, textarea::placeholder { color: #5f7066; opacity: 1; }
     .assistant-active #dashboard { grid-row: 3; }
     .assistant-details #dashboard { grid-row: 2; }
     .assistant-details #voice-panel { grid-row: 3; }
+}
+
+.worker-voice-intro, .worker-work-link, .worker-nav-slot:empty { display: none; }
+.role-worker .content-grid {
+    grid-template-areas: "voice content";
+    grid-template-columns: minmax(18rem, 1fr) minmax(0, 1.5fr);
+}
+.role-worker .content-grid.voice-hidden {
+    grid-template-areas: "content";
+    grid-template-columns: minmax(0, 1fr);
+}
+.role-worker .page-content { grid-area: content; display: block; }
+.role-worker #voice-panel {
+    grid-area: voice;
+    display: flex;
+    flex-direction: column;
+    min-height: 31rem;
+    padding: clamp(1rem, 2.5vw, 1.65rem);
+    border-radius: 1.12rem;
+    border-color: transparent;
+    background: var(--accent-dark);
+    color: #f3f8f5;
+}
+.role-worker #voice-panel :focus-visible { outline-color: #a3dfbb; }
+.role-worker .worker-voice-intro {
+    display: grid;
+    flex: 1;
+    align-content: center;
+    justify-items: center;
+    gap: .7rem;
+    padding: .9rem 0 1.45rem;
+    text-align: center;
+}
+.worker-voice-intro h2 {
+    font-size: clamp(1.9rem, 4vw, 2.7rem);
+    font-weight: 720;
+    letter-spacing: -.055em;
+}
+.worker-voice-intro p { max-width: 24ch; color: #c8ddd1; font-size: .95rem; }
+.worker-voice-intro .worker-voice-status { max-width: 34ch; font-size: .81rem; }
+.worker-talk-button {
+    min-height: 3.5rem;
+    width: min(100%, 13rem);
+    margin-top: .45rem;
+    border-radius: 2rem;
+    background: #dff1e3;
+    color: var(--accent-dark);
+    font-size: 1rem;
+    gap: .75rem;
+}
+.worker-talk-button:hover { background: #edf9ef; }
+.worker-talk-button .mic-icon { margin-top: -.2rem; }
+.role-worker .assistant-active .worker-voice-intro,
+.role-worker .worker-checkin .worker-voice-intro,
+.role-worker .voice-panel .voice-example,
+.role-worker .content-grid:not(.worker-checkin) .voice-heading,
+.role-worker .content-grid:not(.worker-checkin) .voice-task-field,
+.role-worker .content-grid:not(.worker-checkin) .record-area { display: none; }
+.role-worker .worker-checkin .voice-heading p { color: #c8ddd1; }
+.role-worker .voice-form { margin-top: auto; padding-top: .7rem; }
+.role-worker .voice-form .field > span { color: #d7eade; }
+.role-worker .voice-entry { gap: .5rem; }
+.role-worker .voice-entry textarea {
+    min-height: 2.8rem;
+    padding: .68rem .74rem;
+    border: 1px solid #779688;
+    border-radius: .58rem;
+    background: #2c4f44;
+    color: #f3f8f5;
+    resize: vertical;
+}
+.role-worker .voice-entry textarea::placeholder { color: #d4e4dc; }
+.role-worker .voice-entry .button {
+    min-height: 2.8rem;
+    padding-inline: .78rem;
+    border-radius: .58rem;
+    background: #e9f2eb;
+    color: var(--accent-dark);
+}
+.role-worker #voice-assistant {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    margin-bottom: .5rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+}
+.role-worker .assistant-heading h2 { font-size: 1.25rem; }
+.role-worker .assistant-state { color: #d5e6dc; }
+.role-worker .assistant-state[data-state="listening"]::before { background: #a7efbd; }
+.role-worker .assistant-state[data-state="speaking"]::before { background: #f6d59a; }
+.role-worker .assistant-state[data-state="processing"]::before { background: #bddef0; }
+.role-worker .assistant-transcript {
+    align-content: start;
+    flex: 1;
+    max-height: 19rem;
+    margin-block: .8rem;
+}
+.role-worker .assistant-transcript li { width: fit-content; }
+.role-worker .assistant-transcript li[data-speaker="you"] { background: #dff1e3; }
+.role-worker .assistant-controls .button, .role-worker .assistant-heading .button { min-height: 2.75rem; }
+.role-worker .assistant-controls .button-primary {
+    background: #dff1e3;
+    color: var(--accent-dark);
+}
+.role-worker .assistant-silence, .role-worker #reply-playback-status { color: #c8ddd1; }
+.role-worker .assistant-silence select { color: var(--ink); }
+.role-worker .voice-result { color: var(--ink); }
+
+@media (max-width: 970px) {
+    .role-worker .content-grid, .role-worker .content-grid.assistant-active {
+        grid-template-areas: "voice" "content";
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .role-worker .content-grid.voice-hidden { grid-template-areas: "content"; }
+    .role-worker #voice-panel { position: static; }
+    .role-worker .assistant-active #page-header { margin-bottom: .85rem; }
+    .role-worker .worker-work-link {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 2.75rem;
+        gap: .6rem;
+        margin-top: .5rem;
+        color: #d9eae0;
+        font-size: .83rem;
+        font-weight: 650;
+        text-underline-offset: .2em;
+    }
+    .worker-work-link::after {
+        content: "";
+        width: .42rem;
+        height: .42rem;
+        border-right: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: translateY(-.12rem) rotate(45deg);
+    }
+}
+@media (max-width: 690px) {
+    .role-worker #voice-panel { min-height: max(24rem, calc(100svh - 7rem)); }
+    .role-worker .trial-strip + .content-grid #voice-panel { min-height: max(24rem, calc(100svh - 9rem)); }
+    .role-worker .worker-checkin #voice-panel { min-height: 0; }
+    .role-worker .assistant-transcript { max-height: min(13rem, 32svh); }
+    .role-worker .worker-nav-slot:not(:empty) { margin: .28rem 0 .88rem; }
+    .role-worker .worker-nav-slot .nav-button { min-height: 2.75rem; padding-inline: .65rem; }
 }

@@ -47,12 +47,23 @@
             {% endif %}
             <div class="content-grid">
                 <div class="page-content">
-                    <div id="page-header" class="page-header">
+                    <div id="worker-nav-slot" class="worker-nav-slot"></div>
+                    <div id="page-header" class="page-header" tabindex="-1">
                         <h1>Loading workspace</h1>
                     </div>
                     <div id="dashboard" class="dashboard" aria-label="Event workspace"></div>
                 </div>
                 <section class="voice-panel card" id="voice-panel" aria-labelledby="voice-heading" hidden>
+                    <header class="worker-voice-intro">
+                        <h2 id="worker-voice-heading">Talk to Taalmel</h2>
+                        <p>Ask what’s next or give an update in your own language.</p>
+                        <button class="button worker-talk-button" id="worker-assistant-entry" type="button" data-action="assistant-start"
+                                aria-controls="voice-assistant" aria-expanded="false">
+                            <span class="mic-icon" aria-hidden="true"></span>
+                            Start talking
+                        </button>
+                        <p class="worker-voice-status" id="worker-voice-status" role="status" hidden></p>
+                    </header>
                     <section class="assistant" id="voice-assistant" aria-labelledby="assistant-heading"
                              data-greeting-url="{% static 'operations/assistant-welcome.mp3' %}" hidden>
                         <header class="assistant-heading">
@@ -102,6 +113,7 @@
                     </form>
                     <button class="voice-example quiet-button" id="voice-example" type="button"></button>
                     <div class="voice-result" id="voice-result" aria-live="polite" hidden></div>
+                    <a class="worker-work-link" id="worker-work-link" href="#page-header">View my work</a>
                 </section>
             </div>
         </main>

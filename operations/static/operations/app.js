@@ -8,6 +8,7 @@ const dialog = byId("review-dialog");
 const textEntry = byId("voice-text");
 const taskSelect = byId("voice-task");
 const voicePanel = byId("voice-panel");
+const workerPhoneLayout = window.matchMedia("(max-width: 690px)");
 const playback = byId("playback");
 const draftPlayback = byId("draft-playback");
 const trialCounter = byId("trial-counter");
@@ -533,7 +534,10 @@ function dashboardMarkup(data) {
     if (actionState.view === "schedule") return forecastCard(data) + timeline(data) + teamProgress(data) + taskCard(data);
     if (data.role === "client") return clientRelease(data) + requestsCard(data);
     if (data.role === "owner") return portfolio(data) + forecastCard(data) + teamProgress(data) + resourceCards(data);
-    if (data.role === "worker" || data.role === "lead") return pendingCard(data) + taskCard(data) + (list(data.assets).length ? resourceCards(data) : "");
+    if (data.role === "worker" || data.role === "lead") {
+        const ownProgress = data.role === "worker" ? metrics(data) : "";
+        return ownProgress + pendingCard(data) + taskCard(data) + (list(data.assets).length ? resourceCards(data) : "");
+    }
     const lower = `<div class="split-grid">${timeline(data)}${requestsCard(data)}</div>`;
     const sections = {
         work: taskCard(data),
@@ -631,6 +635,7 @@ function preference(data) {
 function renderVoiceContext(data) {
     const ask = askingInsights();
     const active = Boolean(assistant.current);
+    const worker = data.role === "worker";
     const checkin = activeCheckin(data);
     const hidden = !active && !checkin && (actionState.view === "input-log" || (actionState.view === "analytics" && !ask));
     const current = taskSelect.value;
@@ -646,13 +651,13 @@ function renderVoiceContext(data) {
         : data.role === "worker" ? "Gaadi late hai. Couple shaam 6:10 tak lobby pahunch jayega."
         : data.role === "client" ? "Stage ka design alag hai."
             : "Are we on schedule for the entrance?";
-    byId("voice-heading").textContent = active ? "Type instead"
+    byId("voice-heading").textContent = active || worker ? "Type instead"
         : ask ? "Ask AI" : data.role === "client" ? "Request a change" : "Voice desk";
     byId("voice-copy").textContent = ask ? "Speak or type a question about this event."
         : data.role === "client" ? "Your planner reviews each request." : "Ask what’s next or report a change.";
     byId("voice-copy").hidden = active;
     byId("voice-entry-label").textContent = checkin ? "Arrival estimate"
-        : active ? "Message" : ask ? "Your question" : "Type an update or question";
+        : active || worker ? "Message" : ask ? "Your question" : "Type an update or question";
     byId("voice-example").textContent = `Try “${example}”`;
     byId("voice-example").dataset.example = example;
     byId("voice-example").hidden = !example;
@@ -663,7 +668,17 @@ function renderVoiceContext(data) {
     voicePanel.parentElement.classList.toggle("insight-asking", ask);
     voicePanel.parentElement.classList.toggle("assistant-active", active);
     voicePanel.parentElement.classList.toggle("assistant-details", Boolean(assistant.current?.showingDetails || assistant.current?.report));
+    voicePanel.parentElement.classList.toggle("worker-checkin", worker && Boolean(checkin));
+    voicePanel.setAttribute("aria-labelledby", worker && !checkin ? (active ? "assistant-heading" : "worker-voice-heading") : "voice-heading");
     byId("assistant-entry")?.setAttribute("aria-expanded", String(active));
+    if (worker) {
+        const entry = byId("worker-assistant-entry");
+        const status = byId("worker-voice-status");
+        entry.setAttribute("aria-expanded", String(active));
+        status.textContent = trialRemaining === 0 ? "Both demo turns have been used. You can still see your work."
+            : hasVoiceRecognition() ? microphoneAvailability() : "Voice is unavailable here. You can type below.";
+        status.hidden = !status.textContent;
+    }
     setRecordControl(recorder.state);
     if (!actionState.submitting && recorder.state === "idle") {
         if (trialRemaining === 0) voiceStatus("Both demo turns have been used.");
@@ -671,6 +686,21 @@ function renderVoiceContext(data) {
             voiceStatus(ask || trialCounter ? "Microphone transcription is unavailable here. Type your question or update below."
                 : "Speech recognition needs a server key. Typed updates are available.");
         }
+    }
+}
+
+function positionWorkerWorkspace(role) {
+    const worker = role === "worker";
+    const grid = voicePanel.parentElement;
+    if (worker && grid.firstElementChild !== voicePanel) grid.prepend(voicePanel);
+    if (!worker && grid.lastElementChild !== voicePanel) grid.append(voicePanel);
+    const nav = byId("nav");
+    if (worker && workerPhoneLayout.matches) {
+        const slot = byId("worker-nav-slot");
+        if (nav.parentElement !== slot) slot.append(nav);
+    } else {
+        const sidebarBottom = document.querySelector(".sidebar-bottom");
+        if (nav.parentElement !== sidebarBottom.parentElement) sidebarBottom.before(nav);
     }
 }
 
@@ -682,6 +712,7 @@ function render(data) {
         saveViewLink();
     }
     document.body.className = `app-body role-${data.role}`;
+    positionWorkerWorkspace(data.role);
     const profileName = data.user?.name ?? data.user?.username ?? names[data.role];
     byId("profile-name").textContent = profileName;
     byId("profile-role").textContent = names[data.role] ?? data.role;
@@ -697,8 +728,8 @@ function render(data) {
     byId("page-header").innerHTML = `<div><h1>${esc(heading)}</h1>${meta ? `<p>${esc(meta)}</p>` : ""}</div>
         <div class="inline-actions">
             ${data.role === "manager" && actionState.view === "overview" ? button("Arrange overview", "arrange") : ""}
-            <button type="button" class="button button-primary" id="assistant-entry" data-action="assistant-start"
-                    aria-controls="voice-assistant" aria-expanded="false"><span class="mic-icon" aria-hidden="true"></span>Voice Assistant</button>
+            ${data.role === "worker" ? "" : `<button type="button" class="button button-primary" id="assistant-entry" data-action="assistant-start"
+                    aria-controls="voice-assistant" aria-expanded="false"><span class="mic-icon" aria-hidden="true"></span>Voice Assistant</button>`}
         </div>`;
     renderDashboard(data);
     renderVoiceContext(data);
@@ -723,6 +754,7 @@ function setRecordControl(state) {
     byId("send-text").disabled = actionState.submitting || trialRemaining === 0 || state !== "idle";
     byId("assistant-done").disabled = !recording;
     byId("assistant-mic").disabled = trialRemaining === 0;
+    byId("worker-assistant-entry").disabled = trialRemaining === 0 || actionState.submitting;
     updateTrialControls();
     byId("record-label").textContent = recording ? "Stop and review" : state === "starting" ? "Opening mic…" : "Start recording";
     byId("cancel-recording").hidden = state !== "recording" && state !== "starting";
@@ -1210,6 +1242,12 @@ function focusVoice(id) {
     }
     if (id && [...taskSelect.options].some(option => option.value === String(id))) taskSelect.value = String(id);
     voicePanel.scrollIntoView({ block: "nearest", behavior: "auto" });
+    if (actionState.snapshot?.role === "worker") {
+        const workerMic = byId(assistant.current ? "assistant-mic" : "worker-assistant-entry");
+        if (hasVoiceRecognition() && !microphoneAvailability()) workerMic.focus({ preventScroll: true });
+        else textEntry.focus({ preventScroll: true });
+        return;
+    }
     const record = byId("record");
     if (record.disabled || microphoneAvailability()) textEntry.focus({ preventScroll: true });
     else record.focus({ preventScroll: true });
@@ -1379,8 +1417,11 @@ const actionHandlers = {
     "close-dialog": closeDialog,
     "voice-focus": focusVoice,
     "assistant-start": () => {
+        if (trialRemaining === 0) return;
         if (!assistant.current && recorder.state !== "idle") recorder.cancel();
-        assistant.start();
+        const useText = actionState.snapshot?.role === "worker" && (!hasVoiceRecognition() || microphoneAvailability());
+        assistant.start(undefined, { textMode: Boolean(useText) });
+        if (useText) textEntry.focus();
     },
     "respond-checkin": (id, data) => {
         if (data.role !== "worker" || actionState.submitting || trialRemaining === 0) return;
@@ -1649,6 +1690,9 @@ byId("voice-form").addEventListener("submit", async event => {
         voiceStatus("Type a short update or question first.", true);
         return;
     }
+    if (!assistant.current && actionState.snapshot?.role === "worker" && trialRemaining !== 0) {
+        assistant.start(undefined, { textMode: true });
+    }
     const session = assistant.current;
     const sent = await sendUpdate("/api/propose/", { ...currentVoiceContext(session), text },
         askingInsights() ? "Checking the event data…" : "Preparing your update…", session);
@@ -1667,6 +1711,9 @@ byId("voice-example").addEventListener("click", event => {
 });
 
 window.speechSynthesis?.getVoices();
+workerPhoneLayout.addEventListener("change", () => {
+    if (actionState.snapshot?.role === "worker") positionWorkerWorkspace("worker");
+});
 document.querySelector('form[action="/logout/"]')?.addEventListener("submit", () => {
     try {
         Object.keys(sessionStorage).filter(key => key.startsWith(queuePrefix)).forEach(key => sessionStorage.removeItem(key));
