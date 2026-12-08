@@ -40,6 +40,19 @@ CLIENT_HEALTH = (
 )
 BUDGET_WORDS = ("budget", "spent", "spending", "what did we pay", "money left", "cost breakdown",
                 "total cost", "बजट", "खर्च", "kitna kharch", "বাজেট")
+ASSIGNED_PROGRESS = (
+    "how much work do i have left", "how many tasks do i have left", "what work do i have left", "what do i have left",
+    "what tasks do i have left", "how much work is left", "how many tasks are left", "what work is left",
+    "show my progress", "how am i doing", "how much have i finished",
+    "कितना काम बाकी", "कितने काम बाकी", "मेरे कितने काम बाकी", "मेरा कितना काम बाकी", "अभी कितना काम बाकी",
+    "मेरे कितने काम पूरे", "मेरी प्रगति", "kitna kaam baaki", "kitna kaam baki", "kitne kaam baaki",
+    "kitne kaam baki", "কত কাজ বাকি", "আমার অগ্রগতি",
+)
+NEXT_TASK_WORDS = (
+    "what should i do next", "what do i do next", "what is next", "what's next", "show my next task",
+    "अगला काम क्या", "अब क्या करूं", "अब क्या करूँ", "अगला क्या", "आगे क्या है",
+    "ab kya karu", "ab kya karoon", "agla kya", "aage kya hai", "আমার পরের কাজ", "এরপর কী",
+)
 REPORT_WORDS = {
     "scenario": ("what if", "go faster", "do it faster", "make it faster", "speed up", "save time",
                  "finish faster", "finish earlier", "recover time", "if portraits", "if we cut", "जल्दी", "jaldi", "अगर हम"),
@@ -150,7 +163,24 @@ def _overview(current, language):
             return f"{title} पर काम चल रहा है। {timing}"
         timing = f"It's currently expected to finish at {finish} IST." if finish else "There's no reliable finish time yet."
         return f"{title} is in progress. {timing}"
-    return services.next_task_answer(current)
+    return services.next_task_answer(current, language)
+
+
+def _assigned_progress(current, language):
+    tasks = [task for task in current["tasks"] if not (task["is_milestone"] and task["duration"] == 0)]
+    if not tasks:
+        return services.next_task_answer(current, language)
+    count = len(tasks)
+    done = sum(task["status"] == "DONE" for task in tasks)
+    left = count - done
+    unit = "task" if left == 1 else "tasks"
+    verb = "है" if left == 1 else "हैं"
+    return {
+        "en-IN": f"{left} {unit} left. You've completed {done} out of {count}.",
+        "hi-IN": f"{left} काम बाकी {verb}। कुल {count} में से {done} पूरे हैं।",
+        "hi-en": f"{left} {unit} बाकी {verb}। कुल {count} में से {done} पूरे हैं।",
+        "bn-IN": f"দেওয়া {count}টি কাজের মধ্যে {done}টি শেষ হয়েছে। বাকি {left}টি।",
+    }[language]
 
 
 def _result(answer, topic, *, view=None, task_id=None, report=None):
@@ -307,11 +337,13 @@ def answer(user, current, text, language, remembered, *, local_only=False):
                 if report["insight"]["report"] in REPORT_WORDS:
                     return _result(report["answer"], report["insight"]["report"], report=report["insight"])
 
+    if role in {Role.WORKER, Role.LEAD} and (
+        normal in {"my progress", "team progress"} or speech._contains(normal, *ASSIGNED_PROGRESS)
+    ):
+        return _result(_assigned_progress(current, language), "progress")
     if speech._contains(normal, *OVERVIEW) or (follow_up and remembered == "overview"):
         return _result(_overview(current, language), "overview")
-    if role in {Role.WORKER, Role.LEAD} and speech._contains(normal, "what should i do next", "what is next",
-                                                            "what's next", "अगला काम क्या", "अब क्या करूं", "agla kya"):
-        interpreted = speech.interpret(text, {"role": role, "tasks": current["tasks"], "language": language}, local_only=True)
-        if interpreted["intent"] == "ask":
-            return _result(services.next_task_answer(current), "next_task")
+    if role in {Role.WORKER, Role.LEAD} and speech._contains(normal, *NEXT_TASK_WORDS):
+        if not speech._completion_next(text, {"role": role}):
+            return _result(services.next_task_answer(current, language), "next_task")
     return None

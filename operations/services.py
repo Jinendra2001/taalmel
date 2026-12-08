@@ -723,29 +723,69 @@ def confirm(actor, data):
     result = {"ok": True, "message": message, "snapshot": updated}
     if reply_language := row.data.get("_reply_language") or row.data.get("_next_task_language"):
         result["language"] = reply_language
-    if row.data.get("_next_task_language"):
-        result["answer"] = next_task_answer(updated)
+    if next_language := row.data.get("_next_task_language"):
+        result["answer"] = next_task_answer(updated, next_language)
     return result
 
 
-def next_task_answer(data):
+def next_task_answer(data, language="en-IN"):
     tasks = [task for task in data["tasks"] if task["status"] != "DONE"]
     if not tasks:
-        return "There are no unfinished tasks in your current assignments."
+        return {
+            "en-IN": "There are no unfinished tasks in your current assignments.",
+            "hi-IN": "आपका कोई सौंपा गया काम बाकी नहीं है।",
+            "hi-en": "आपके assigned tasks में कोई काम बाकी नहीं है।",
+            "bn-IN": "আপনাকে দেওয়া কাজগুলির মধ্যে আর কোনো কাজ বাকি নেই।",
+        }[language]
     ready = next((task for task in tasks if task["status"] == "READY"), None)
     if ready:
-        action = "Start" if ready["acknowledged_at"] else "Acknowledge"
-        return f"{action} {ready['title']} next. It is ready."
+        title = ready["title"]
+        if ready["acknowledged_at"]:
+            return {
+                "en-IN": f"Start {title} next. It is ready.",
+                "hi-IN": f"अब {title} शुरू करें। यह काम तैयार है।",
+                "hi-en": f"{title} ready है। अब इसे शुरू करें।",
+                "bn-IN": f"এবার {title} শুরু করুন। কাজটি প্রস্তুত।",
+            }[language]
+        return {
+            "en-IN": f"Acknowledge {title} next. It is ready.",
+            "hi-IN": f"{title} तैयार है। पहले पुष्टि करें कि आपको यह काम मिल गया है।",
+            "hi-en": f"{title} ready है। पहले इस task को acknowledge करें।",
+            "bn-IN": f"{title} প্রস্তুত। আগে জানিয়ে দিন যে কাজটি পেয়েছেন।",
+        }[language]
     active = next((task for task in tasks if task["status"] == "IN_PROGRESS"), None)
     if active:
-        return f"Continue {active['title']}. It is already in progress."
+        title = active["title"]
+        return {
+            "en-IN": f"Continue {title}. It is already in progress.",
+            "hi-IN": f"{title} पर काम चल रहा है। इसे जारी रखें।",
+            "hi-en": f"{title} अभी in progress है। इस पर काम जारी रखें।",
+            "bn-IN": f"{title} চলছে। কাজটি চালিয়ে যান।",
+        }[language]
     upcoming = tasks[0]
+    title = upcoming["title"]
     if upcoming["waiting_on"]:
         waiting = ", ".join(upcoming["waiting_on"])
-        return f"{upcoming['title']} is next and waits for {waiting}."
+        return {
+            "en-IN": f"{title} is next and waits for {waiting}.",
+            "hi-IN": f"अगला काम {title} है। इसके लिए {waiting} का इंतज़ार है।",
+            "hi-en": f"आपका next task {title} है। अभी {waiting} का इंतज़ार है।",
+            "bn-IN": f"পরের কাজ {title}। এটি {waiting}-এর জন্য অপেক্ষা করছে।",
+        }[language]
     if upcoming["status"] == "BLOCKED":
-        return f"{upcoming['title']} is next and has a blocker. Check with your lead."
-    return f"{upcoming['title']} is next and scheduled to start at {upcoming['start']} IST."
+        return {
+            "en-IN": f"{title} is next and has a blocker. Check with your lead.",
+            "hi-IN": f"अगला काम {title} है। इसमें रुकावट है। अपने टीम लीड से पूछें।",
+            "hi-en": f"आपके next task {title} में blocker है। अपने team lead से पूछें।",
+            "bn-IN": f"পরের কাজ {title}। এতে বাধা আছে। আপনার দলের প্রধানকে জিজ্ঞেস করুন।",
+        }[language]
+    start = upcoming["start"]
+    return {
+        "en-IN": f"{title} is next and scheduled to start at {start} IST.",
+        "hi-IN": f"अगला काम {title} है। इसे {start} बजे शुरू करना है।",
+        "hi-en": f"आपका next task {title} है। इसका planned start {start} बजे है।",
+        "bn-IN": f"পরের কাজ {title}। এটি {start} টায় শুরু হওয়ার কথা।",
+    }[language]
 
 
 def remaining_minutes(snapshot, task):

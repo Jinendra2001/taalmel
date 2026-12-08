@@ -10,6 +10,7 @@ from operations.models import Event, Membership, Task
 
 
 SANGEET = "Mehta Sangeet"
+SANGEET_VENUE = "The Courtyard, Jaipur"
 EXPO = "Bharat Design Expo"
 
 
@@ -34,10 +35,16 @@ class Command(BaseCommand):
             accounts[username] = user
 
         wedding, created = private_events.get_or_create(name=SANGEET, defaults={
-            "venue": "The Courtyard, Jaipur", "event_date": timezone.localdate(), "clock": 1063, "budget_total": 120000,
+            "venue": SANGEET_VENUE, "event_date": timezone.localdate(), "clock": 1063, "budget_total": 120000,
         })
         if created:
             populate_wedding(wedding, accounts)
+        elif wedding.venue == SANGEET_VENUE and wedding.memberships.filter(
+            user=accounts["worker"], role=Membership.Role.WORKER, team="Transport",
+        ).exists():
+            # Older synthetic fixtures predate the driver check-in feature.
+            wedding.tasks.filter(code="TR-01", title="Transport handover", team="Transport",
+                                 assignee=accounts["worker"], allow_client_checkin=False).update(allow_client_checkin=True)
 
         expo, created = private_events.get_or_create(name=EXPO, defaults={
             "venue": "Hall 2, Jaipur", "event_date": timezone.localdate(), "clock": 1063, "budget_total": 80000,

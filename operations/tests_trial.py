@@ -229,3 +229,19 @@ class PublicTrialTests(TestCase):
         self.assertEqual(private_browser.get("/api/snapshot/", {"event_id": public["event"]["id"]}).status_code, 403)
         call_command("seed_demo", reset=True, stdout=StringIO())
         self.assertEqual(self.snapshot(public_browser)["event"]["id"], public["event"]["id"])
+
+    def test_seed_enables_checkin_for_existing_synthetic_transport_without_resetting_tasks(self):
+        wedding = self.private_event
+        transport = wedding.tasks.get(code="TR-01")
+        wedding.tasks.filter(pk=transport.pk).update(eta=1090, progress=75, allow_client_checkin=False)
+        public_event = Event.objects.get(pk=self.start(Client())["event"]["id"])
+        public_transport = public_event.tasks.get(code="TR-01")
+        public_event.tasks.filter(pk=public_transport.pk).update(allow_client_checkin=False)
+        for _ in range(2):
+            call_command("seed_demo", stdout=StringIO())
+        transport.refresh_from_db()
+        self.assertTrue(transport.allow_client_checkin)
+        self.assertEqual((transport.eta, transport.progress), (1090, 75))
+        self.assertEqual(wedding.tasks.filter(allow_client_checkin=True).count(), 1)
+        public_transport.refresh_from_db()
+        self.assertFalse(public_transport.allow_client_checkin)

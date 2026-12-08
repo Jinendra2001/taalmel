@@ -89,6 +89,43 @@ class AssistantTests(TestCase):
         self.assertEqual(draft["proposal"]["eta"], "18:10")
         self.assertIsNone(self.wedding.tasks.get(code="TR-01").eta)
 
+    def test_worker_progress_is_localized_and_scoped_to_assignments(self):
+        browser = Client()
+        self.sign_in(browser, "worker")
+        for question, language, sentence in (
+            ("What work do I have left?", "en-IN", "1 task left. You've completed 0 out of 1."),
+            ("मेरे कितने काम बाकी हैं?", "hi-IN", "1 काम बाकी है। कुल 1 में से 0 पूरे हैं।"),
+            ("Kitna kaam baaki hai?", "hi-en", "1 task बाकी है। कुल 1 में से 0 पूरे हैं।"),
+        ):
+            with self.subTest(question=question):
+                result = self.ask(browser, question, "worker")
+                self.assertEqual(result["assistant"], {"topic": "progress"})
+                self.assertEqual(result["readback"], {"text": sentence, "language": language})
+                self.assertNotIn("proposal", result)
+        self.sign_in(browser, "photo")
+        unassigned = self.ask(browser, "How many tasks are left?", "worker")
+        self.assertEqual(unassigned["answer"], "There are no unfinished tasks in your current assignments.")
+
+    def test_worker_next_action_then_completion_uses_review_and_localized_readback(self):
+        browser = Client()
+        self.sign_in(browser, "worker")
+        next_action = self.ask(browser, "अब क्या करूँ?", "worker")
+        self.assertEqual(next_action["assistant"], {"topic": "next_task"})
+        self.assertIn("इसे जारी रखें", next_action["readback"]["text"])
+        self.assertEqual(next_action["readback"]["language"], "hi-IN")
+
+        transport = self.wedding.tasks.get(code="TR-01")
+        progress = self.ask(browser, "My progress is 75%", "worker", task_id=transport.pk)
+        self.assertEqual(progress["proposal"]["progress"], 75)
+        draft = self.ask(browser, "Transport handover हो गया, अब क्या करूँ?", "worker")
+        self.assertEqual(draft["proposal"]["action"], "done")
+        self.assertEqual(self.wedding.tasks.get(pk=transport.pk).state, transport.State.IN_PROGRESS)
+        result = browser.post("/api/confirm/", {"proposal_id": draft["proposal_id"]}, content_type="application/json")
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()["readback"], {
+            "text": "आपके assigned tasks में कोई काम बाकी नहीं है।", "language": "hi-en",
+        })
+
     def test_owner_analysis_reports_supported_values_without_a_write(self):
         browser = Client()
         self.sign_in(browser, "owner")

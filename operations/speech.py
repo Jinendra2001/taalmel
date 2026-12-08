@@ -87,7 +87,8 @@ _REGIONAL_EVENING = ("साँझ", "सांझ", "saanjh", "sanjh")
 _ISO_HOUR = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _PERCENTAGE = re.compile(r"(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*(?:%|percent\b|प्रतिशत|শতাংশ)", re.I)
 _NEXT = re.compile(
-    r"(?:what(?:['’]s| is) next|agla kya hai|aage kya hai|अगला क्या है|आगे क्या है|এরপর কী)[\s?।]*$", re.I,
+    r"(?:what(?:['’]s| is) next|what (?:should i|do i) do next|agla kya hai|aage kya hai|ab kya karu(?:n|oon)?"
+    r"|अगला (?:काम )?क्या(?: है)?|आगे क्या है|अब क्या कर[ूु][ँं]|এরপর কী)[\s?।]*$", re.I,
 )
 
 

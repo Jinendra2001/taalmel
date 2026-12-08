@@ -158,7 +158,7 @@ class OperationsTests(TestCase):
         self.assertNotIn("answer", draft.json())
         update = self.post("confirm", proposal_id=draft.json()["proposal_id"])
         self.assertEqual(update.status_code, 200, update.content)
-        self.assertEqual(update.json()["answer"], "There are no unfinished tasks in your current assignments.")
+        self.assertEqual(update.json()["answer"], "आपका कोई सौंपा गया काम बाकी नहीं है।")
         self.assertEqual(update.json()["language"], "hi-IN")
         self.transport.refresh_from_db()
         self.assertEqual(self.transport.state, "done")
