@@ -247,6 +247,8 @@ def release_info(event):
 
 
 def snapshot(actor, event_id=None):
+    from . import driver_checkins
+
     member = access(actor, event_id)
     event = member.event
     role = member.role
@@ -255,7 +257,7 @@ def snapshot(actor, event_id=None):
         "user": {"name": actor.get_full_name() or actor.username, "username": actor.username},
         "event": {"id": event.pk, "name": event.name, "venue": event.venue, "date": event.event_date.isoformat()},
         "tasks": [], "milestones": [], "audit": [], "requests": [], "assets": [], "events": [],
-        "members": [], "client_release": None, "budget": None,
+        "members": [], "client_release": None, "budget": None, "driver_checkins": driver_checkins.visible(member),
     }
     if role == Role.CLIENT:
         result["client_release"] = release_info(event)
@@ -374,7 +376,13 @@ def snapshot(actor, event_id=None):
     return result
 
 
-def action_permission(member, action):
+def action_permission(member, action, *, reviewing=False):
+    if reviewing:
+        from . import driver_checkins
+
+        if (action == driver_checkins.REQUEST and member.role == Role.CLIENT
+                or action == driver_checkins.REPLY and member.role == Role.WORKER):
+            return
     if action == "request" and member.role == Role.CLIENT:
         return
     if member.role == Role.MANAGER and action in MANAGER_ACTIONS:
@@ -616,7 +624,7 @@ def _lock_event(member):
     return member.event
 
 
-def _write_action(member, action, data):
+def _write_action(member, action, data, *, proposal=None):
     event = member.event
     key = clean_text(data.get("idempotency_key", ""), limit=72) or None
     if key:
@@ -625,7 +633,14 @@ def _write_action(member, action, data):
             if prior.input_data != data:
                 raise DomainError("That confirmation key was already used for another update.", 409)
             return "Already saved"
-    task, message, note = _mutate(member, action, data)
+    from . import driver_checkins
+
+    if proposal is not None and action == driver_checkins.REQUEST:
+        task, message, note = driver_checkins.request_checkin(member, data)
+    elif proposal is not None and action == driver_checkins.REPLY:
+        task, message, note = driver_checkins.reply_to_checkin(member, data, proposal)
+    else:
+        task, message, note = _mutate(member, action, data)
     audit_note = f"{message}. {note}" if action == "correct_eta" else note or message
     AuditEntry.objects.create(event=event, actor=member.user, action=action, task=task,
                               event_time=event.clock, note=audit_note, idempotency_key=key, input_data=data)
@@ -659,11 +674,13 @@ def log_exchange(actor, event_id, kind, capture, response="", task_id=None):
 
 
 def propose(actor, action, data, capture, expected_revision=None):
+    from . import driver_checkins
+
     member = access(actor, data.get("event_id"))
-    action_permission(member, action)
+    action_permission(member, action, reviewing=True)
     if expected_revision is not None and expected_revision != member.event.revision:
         raise DomainError("The plan changed while preparing this update. Review it and try again.", 409)
-    if action in TASK_ACTIONS or action == "apply_preview":
+    if action in TASK_ACTIONS or action in {"apply_preview", driver_checkins.REPLY}:
         task = task_lookup(member, data.get("task_id"))
         data = {**data, "task_id": task.pk, "version": task.version}
     row = Proposal.objects.create(event=member.event, actor=actor, action=action,
@@ -673,6 +690,8 @@ def propose(actor, action, data, capture, expected_revision=None):
 
 
 def confirm(actor, data):
+    from . import driver_checkins
+
     proposal_id = integer(data.get("proposal_id"), "proposal", 1, 2**31 - 1)
     pending = Proposal.objects.filter(pk=proposal_id, actor=actor).first()
     if pending is None:
@@ -681,7 +700,7 @@ def confirm(actor, data):
     with transaction.atomic():
         event = _lock_event(member)
         row = Proposal.objects.select_for_update().get(pk=pending.pk)
-        action_permission(member, row.action)
+        action_permission(member, row.action, reviewing=True)
         edits = {key: data[key] for key in EDITABLE_PROPOSAL_FIELDS if key in data}
         proposal = {**row.data, **edits}
         if row.resolved_at is not None:
@@ -690,10 +709,10 @@ def confirm(actor, data):
             message = "Already saved"
         else:
             expired = timezone.now() > row.created_at + timedelta(minutes=5)
-            changed = row.action != "request" and row.base_revision != event.revision
+            changed = row.action not in {"request", driver_checkins.REQUEST} and row.base_revision != event.revision
             if expired or changed:
                 raise DomainError("This proposal is out of date. Review the latest plan and try again.", 409)
-            message = _write_action(member, row.action, proposal)
+            message = _write_action(member, row.action, proposal, proposal=row)
             row.resolved_at = timezone.now()
             row.confirmed_data = proposal
             row.save(update_fields=["resolved_at", "confirmed_data"])

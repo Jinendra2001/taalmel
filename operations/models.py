@@ -48,6 +48,7 @@ class Task(models.Model):
     planned_finish = models.PositiveSmallIntegerField()
     duration = models.PositiveSmallIntegerField()
     is_milestone = models.BooleanField(default=False)
+    allow_client_checkin = models.BooleanField(default=False)
     state = models.CharField(max_length=16, choices=State.choices, default=State.ASSIGNED)
     assigned_at = models.PositiveSmallIntegerField(null=True, blank=True)
     acknowledged_at = models.PositiveSmallIntegerField(null=True, blank=True)
@@ -128,6 +129,26 @@ class Proposal(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
     confirmed_data = models.JSONField(null=True, blank=True)
+
+
+class DriverCheckIn(models.Model):
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name="driver_checkins")
+    task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="driver_checkins")
+    requester = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    requested_at = models.DateTimeField(auto_now_add=True)
+    requested_event_time = models.PositiveSmallIntegerField()
+    answered_at = models.DateTimeField(null=True, blank=True)
+    answered_event_time = models.PositiveSmallIntegerField(null=True, blank=True)
+    estimated_arrival = models.PositiveSmallIntegerField(null=True, blank=True)
+    reply_proposal = models.OneToOneField(Proposal, null=True, blank=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["event", "task", "requester"], condition=models.Q(answered_at__isnull=True),
+                name="one_pending_driver_checkin",
+            ),
+        ]
 
 
 class InputJournalEntry(models.Model):

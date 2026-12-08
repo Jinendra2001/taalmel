@@ -7,7 +7,7 @@ from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
-from . import assistant, input_journal, services, speech, trial
+from . import assistant, driver_checkins, input_journal, services, speech, trial
 from .models import InputJournalEntry
 
 
@@ -107,20 +107,26 @@ def _input_details(user, event_id, task_id, language, mode, data):
     mode = mode or input_journal.Mode.OPERATIONS
     if mode not in input_journal.Mode.values:
         raise services.DomainError("Choose operations or insights.")
-    if conversation is not None:
+    checkin = None
+    checkin_id = data.get("checkin_id")
+    if checkin_id not in (None, ""):
+        checkin = driver_checkins.worker_item(member, checkin_id)
+    if conversation is not None or checkin is not None:
         mode = input_journal.Mode.OPERATIONS
     if mode == input_journal.Mode.INSIGHTS:
         from .insights import INSIGHTS_ROLES
 
         if member.role not in INSIGHTS_ROLES:
             raise services.DomainError("Insights are unavailable for this role.", 403)
-    task = None
+    task = checkin.task if checkin else None
     if task_id not in (None, ""):
         if member.role == services.Role.CLIENT:
             raise services.DomainError("Use your approved milestone view.", 403)
         task_id = services.integer(task_id, "task", 1, 2**31 - 1)
+        if checkin and task_id != checkin.task_id:
+            raise services.DomainError("Use the transport task for this driver check-in.", 403)
         task = services.task_lookup(member, task_id)
-    return member, task, requested_language(language), mode, conversation
+    return member, task, requested_language(language), mode, conversation, checkin
 
 
 def _record_exchange(user, entry, kind, capture, answer, status, task_id):
@@ -129,7 +135,7 @@ def _record_exchange(user, entry, kind, capture, answer, status, task_id):
         input_journal.finish(entry, status, answer, english=capture["english"], task_id=task_id)
 
 
-def _submit_input(request, entry, text, requested, detected_language, conversation):
+def _submit_input(request, entry, text, requested, detected_language, conversation, checkin):
     user = request.user
     local_only = hasattr(request, "public_trial")
     reply_language = speech.reply_language(requested, text, detected_language)
@@ -152,14 +158,16 @@ def _submit_input(request, entry, text, requested, detected_language, conversati
         if entry.source == input_journal.Source.VOICE:
             context["input_language"] = detected_language
         reply = None
-        if conversation is not None:
+        if checkin is not None or (current["role"] == services.Role.CLIENT and driver_checkins.is_client_request(text)):
+            reply = _prepare_checkin(user, entry, current, context, text, detected_language, checkin)
+        elif conversation is not None:
             reply = assistant.answer(user, current, text, reply_language, conversation, local_only=local_only)
-        if reply is not None:
-            task_id = reply.pop("_task_id", entry.task_id)
-            capture = {"source": entry.source, "transcript": text, "english": "", "language": detected_language}
-            _record_exchange(user, entry, "ask", capture, reply["answer"], input_journal.Status.ANSWERED, task_id)
-            reply.update(ok=True, transcript=text, intent="ask", language=reply_language)
-        else:
+            if reply is not None:
+                task_id = reply.pop("_task_id", entry.task_id)
+                capture = {"source": entry.source, "transcript": text, "english": "", "language": detected_language}
+                _record_exchange(user, entry, "ask", capture, reply["answer"], input_journal.Status.ANSWERED, task_id)
+                reply.update(ok=True, transcript=text, intent="ask", language=reply_language)
+        if reply is None:
             reply = _interpret_result(user, text, current, context, entry, detected_language, local_only=local_only)
             if conversation is not None:
                 reply["assistant"] = {"topic": conversation or None}
@@ -170,8 +178,51 @@ def _submit_input(request, entry, text, requested, detected_language, conversati
     return reply
 
 
+def _prepare_checkin(user, entry, current, context, text, detected_language, checkin):
+    language = context["language"]
+    capture = {"source": entry.source, "transcript": text, "english": "", "language": detected_language}
+    response = {"ok": True, "transcript": text, "language": language, "assistant": {"topic": "driver_checkin"}}
+    member = services.access(user, entry.event_id)
+    data = {"event_id": entry.event_id, "_reply_language": language}
+    if checkin is None:
+        task = driver_checkins.request_target(member)
+        if driver_checkins.pending_for(member, task):
+            client_data = {**current, "driver_checkins": driver_checkins.visible(member)}
+            pending = driver_checkins.client_answer(client_data, "Driver check-in status", language)
+            message = pending["answer"]
+            _record_exchange(user, entry, "ask", capture, message, input_journal.Status.ANSWERED, None)
+            return {**response, "intent": "ask", **pending}
+        action = driver_checkins.REQUEST
+        data["_driver_task_id"] = task.pk
+    else:
+        task = checkin.task
+        eta = driver_checkins.extract_worker_eta(text, context, task, entry.event_time)
+        if not eta:
+            message = {
+                "en-IN": "What arrival time should I share? You can say 18:10 or 6:10 PM.",
+                "hi-IN": "पहुँचने का कौन-सा समय साझा करूँ? 18:10 या शाम 6:10 कह सकते हैं।",
+                "hi-en": "कौन-सा arrival time शेयर करूँ? 18:10 या शाम 6:10 कह सकते हैं।",
+                "bn-IN": "পৌঁছানোর কোন সময় জানাব? 18:10 বা সন্ধ্যা 6:10 বলতে পারেন।",
+            }[language]
+            _record_exchange(user, entry, "clarify", capture, message, input_journal.Status.CLARIFICATION, task.pk)
+            return {**response, "intent": "clarify", "clarification": message}
+        action = driver_checkins.REPLY
+        data.update(task_id=task.pk, checkin_id=checkin.pk, eta=eta)
+
+    with transaction.atomic():
+        proposal = services.propose(user, action, data, capture, expected_revision=current.get("revision"))
+        input_journal.finish(entry, input_journal.Status.DRAFT, "Awaiting confirmation.",
+                             proposal_id=proposal["proposal_id"], task_id=task.pk)
+    proposal["proposal"]["intent"] = action
+    return {**response, **proposal, "intent": action}
+
+
 def _draft_readback(reply):
     proposal = reply.get("proposal", {})
+    if proposal.get("intent") == driver_checkins.REQUEST:
+        return "Review this before sending the driver an in-app request for an arrival estimate."
+    if proposal.get("intent") == driver_checkins.REPLY:
+        return f"Review {proposal['eta']} IST before sharing the estimate with the requesting client."
     if "eta" == proposal.get("intent") and proposal.get("eta"):
         eta = proposal["eta"]
         if reply["language"] in {"hi-IN", "hi-en"}:
@@ -255,7 +306,7 @@ def propose_view(request):
     received_at = timezone.now()
     data = json_payload(request)
     text = services.clean_text(data.get("text", ""), limit=600, required=True)
-    member, task, language, mode, conversation = _input_details(
+    member, task, language, mode, conversation, checkin = _input_details(
         request.user, data.get("event_id"), data.get("task_id"), data.get("language"), data.get("mode"), data,
     )
     public_trial = hasattr(request, "public_trial")
@@ -266,7 +317,7 @@ def propose_view(request):
     with input_journal.record_failures(entry):
         if not public_trial and (mode == input_journal.Mode.INSIGHTS or speech.provider_status()["text"] != "rules"):
             voice_quota(request.user)
-        return JsonResponse(_submit_input(request, entry, text, language, detected_language, conversation))
+        return JsonResponse(_submit_input(request, entry, text, language, detected_language, conversation, checkin))
 
 
 @require_POST
@@ -274,7 +325,7 @@ def propose_view(request):
 def voice_view(request):
     received_at = timezone.now()
     data = request.POST
-    member, task, language, mode, conversation = _input_details(
+    member, task, language, mode, conversation, checkin = _input_details(
         request.user, data.get("event_id"), data.get("task_id"), data.get("language"), data.get("mode"), data,
     )
     recording = request.FILES.get("audio")
@@ -294,7 +345,7 @@ def voice_view(request):
         input_journal.finish(entry, input_journal.Status.RECEIVED, transcript=raw,
                              language=detected_language)
         transcript = services.clean_text(raw, limit=600, required=True)
-        return JsonResponse(_submit_input(request, entry, transcript, language, detected_language, conversation))
+        return JsonResponse(_submit_input(request, entry, transcript, language, detected_language, conversation, checkin))
 
 
 @require_POST

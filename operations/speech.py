@@ -191,7 +191,8 @@ _TTS_LANGUAGE = {
 _TRANSLATION_UNAVAILABLE = "The translated reply is unavailable. The original text is still visible."
 _ROMAN_HINDI = ("gaadi", "gadi", "kitna", "kitni", "kitne", "aane", "aayegi", "ayegi", "pahunch", "pahunchegi",
                 "jaayegi", "jayegi", "karega", "karenge", "karna", "shaam", "kab", "baje", "kya", "agla",
-                "dikhao", "dikhaiye", "dikha do", "kholo", "batao", "bataiye")
+                "dikhao", "dikhaiye", "dikha do", "kholo", "batao", "bataiye", "sab theek", "sab thik",
+                "sab kuch theek", "sab sahi", "koi dikkat", "kaisa chal raha")
 
 
 def _voice(language):

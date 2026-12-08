@@ -110,3 +110,100 @@ class AssistantTests(TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["trial"]["remaining"], 2)
         self.assertFalse(InputJournalEntry.objects.filter(event_id=PublicTrial.objects.get().event_id).exists())
+
+    def test_client_distinguishes_health_meaning_and_published_timing(self):
+        browser = Client()
+        self.sign_in(browser, "client")
+
+        english = self.ask(browser, "Is everything going all right?", "client")
+        self.assertEqual(english["assistant"]["topic"], "health")
+        self.assertIn("hasn’t published an overall event status", english["answer"])
+        self.assertIn("18:05", english["answer"])
+        self.assertNotIn("insight", english)
+
+        hinglish = self.ask(browser, "Sab theek hai?", "client")
+        self.assertEqual(hinglish["language"], "hi-en")
+        self.assertEqual(hinglish["assistant"]["topic"], "health")
+        self.assertIn("status अभी share नहीं", hinglish["answer"])
+
+        meaning = self.ask(browser, "What does that mean?", "client", assistant_context="check_in")
+        self.assertIn("expects to share the next update", meaning["answer"])
+
+        timetable = self.ask(browser, "Show my published timetable", "client")
+        self.assertEqual(timetable["assistant"]["display"], "report")
+        self.assertEqual([row["task"] for row in timetable["insight"]["rows"]], ["Grand entrance", "Next check-in"])
+
+        budget = self.ask(browser, "How much did the staff spend?", "client")
+        self.assertIn("don’t have an approved answer", budget["answer"])
+        self.assertNotIn("insight", budget)
+        location = self.ask(browser, "Where will guests wait?", "client")
+        self.assertIn("don’t have an approved answer", location["answer"])
+        self.assertNotEqual(location["answer"], english["answer"])
+
+    def test_manager_read_tools_choose_a_scope_specific_timetable_and_budget(self):
+        browser = Client()
+        self.sign_in(browser, "manager")
+        transport = self.wedding.tasks.get(code="TR-01")
+        response = browser.post("/api/action/", {"action": "update", "task_id": transport.pk, "eta": "18:10"},
+                                content_type="application/json")
+        self.assertEqual(response.status_code, 200, response.content)
+
+        delay = self.ask(browser, "Where are we losing time?", "manager")
+        self.assertIn("18:25", delay["answer"])
+        self.assertEqual(delay["assistant"]["display"], "report")
+        self.assertEqual(delay["insight"]["view"], "timetable")
+        self.assertEqual([row["task"] for row in delay["insight"]["rows"]], [
+            "Transport handover", "Couple portraits", "Stage cue", "Grand entrance",
+        ])
+
+        start = self.ask(browser, "When does stage cue start?", "manager")
+        self.assertIn("start at 18:20", start["answer"])
+        self.assertEqual([row["task"] for row in start["insight"]["rows"]], ["Stage cue"])
+        self.assertEqual(start["insight"]["rows"][0]["forecast_start"], "18:20")
+
+        budget = self.ask(browser, "How much money is left in the budget?", "manager")
+        self.assertEqual(budget["assistant"], {"topic": "budget", "display": "report"})
+        self.assertEqual(budget["insight"]["facts"][-1], {"label": "Remaining", "value": "₹34,000"})
+        self.assertEqual(budget["insight"]["budget_split"], {
+            "approved": 120000, "committed": 86000, "paid": 62000, "committed_unpaid": 24000, "uncommitted": 34000,
+        })
+
+        scenario = self.ask(browser, "What if portraits take 5 minutes?", "manager")
+        self.assertEqual(scenario["insight"]["scenario"]["forecast"], "18:20")
+        follow_up = self.ask(browser, "How could we finish faster?", "manager")
+        self.assertEqual(follow_up["insight"]["scenario"]["recovery_minutes"], 5)
+        self.assertEqual(follow_up["insight"]["scenario"]["forecast"], "18:20")
+        self.assertEqual(self.wedding.tasks.get(code="PH-01").duration, 10)
+
+        transport.blocker = "Road closed"
+        transport.save(update_fields=["blocker"])
+        unresolved = self.ask(browser, "What if portraits take 5 minutes?", "manager")
+        self.assertEqual(unresolved["assistant"]["display"], "speech")
+        self.assertNotIn("scenario", unresolved["insight"])
+
+    def test_over_budget_report_keeps_totals_and_leaves_out_composition_bar(self):
+        browser = Client()
+        self.sign_in(browser, "manager")
+        Event.objects.filter(pk=self.wedding.pk).update(budget_total=80000)
+
+        budget = self.ask(browser, "How much is committed in the budget?", "manager")
+        self.assertIn("₹6,000 over", budget["answer"])
+        self.assertNotIn("budget_split", budget["insight"])
+
+    @patch("operations.insights._model_route", return_value="progress")
+    @patch("operations.speech.provider_status", return_value={"text": "sarvam"})
+    def test_optional_text_router_selects_scoped_operations_without_supplying_chart_data(self, provider, route):
+        browser = Client()
+        self.sign_in(browser, "manager")
+        question = "Could you visualize the field execution?"
+        report = self.ask(browser, question, "manager")
+        self.assertEqual(report["insight"]["mode"], "ai")
+        self.assertEqual(report["insight"]["view"], "bar")
+        self.assertEqual(sum(row["completed"] for row in report["insight"]["series"]), 1)
+        self.assertEqual(sum(row["remaining"] for row in report["insight"]["series"]), 3)
+
+        self.sign_in(browser, "client")
+        report = self.ask(browser, question, "client")
+        self.assertIn("don’t have an approved answer", report["answer"])
+        self.assertNotIn("insight", report)
+        route.assert_called_once()

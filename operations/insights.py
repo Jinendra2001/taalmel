@@ -6,7 +6,7 @@ import re
 
 from django.db import transaction
 
-from . import services, speech
+from . import driver_checkins, services, speech
 
 Role = services.Role
 State = services.State
@@ -109,7 +109,7 @@ def _bottleneck_source(event, task, reason):
     elif reason == "Confirmed ETA":
         eta = display_time(task.eta)
         saved = saved.filter(
-            action__in=("update", "correct_eta"), event_time=task.eta_at,
+            action__in=("update", "correct_eta", driver_checkins.REPLY), event_time=task.eta_at,
             input_data__eta__in={eta, eta.removeprefix("0")},
         )
     else:
@@ -162,10 +162,15 @@ def _operations_dashboard(event, tasks, forecast):
         "bottleneck": _bottleneck(event, tasks, milestone, forecast),
         "teams": [_display_metrics(team) for team in team_stats],
         "timetable": [
-            _timetable_row(
-                task.title, task.team, forecast[task.pk]["status"], display_time(task.planned_finish),
-                display_time(forecast[task.pk]["finish"]), display_time(task.actual_finish),
-            )
+            {
+                **_timetable_row(
+                    task.title, task.team, forecast[task.pk]["status"], display_time(task.planned_finish),
+                    display_time(forecast[task.pk]["finish"]), display_time(task.actual_finish),
+                ),
+                "release_at": display_time(task.release),
+                "forecast_start": display_time(forecast[task.pk]["start"]),
+                "actual_start": display_time(task.actual_start),
+            }
             for task in tasks
         ],
     }
@@ -340,6 +345,37 @@ def _matches_label(text, label):
     return bool(re.search(r"(?<!\w)" + re.escape(label.casefold()) + r"(?!\w)", text))
 
 
+def _task_timing(task, row, question):
+    asking_start = any(_matches_label(question, verb) for verb in ("start", "starts", "begin", "begins"))
+    if asking_start:
+        if row["actual_start"]:
+            return f"{task.title} started at {row['actual_start']} IST."
+        if row["forecast_start"]:
+            return f"{task.title} is projected to start at {row['forecast_start']} IST."
+        return f"{task.title} has no usable start forecast yet."
+    if row["actual_finish"]:
+        return f"{task.title} finished at {row['actual_finish']} IST."
+    if row["forecast_finish"]:
+        return f"{task.title} is projected to finish at {row['forecast_finish']} IST."
+    return f"{task.title} has no usable finish forecast yet."
+
+
+def _timetable_answer(question, data, tasks, named_teams, mode):
+    team_names = {row["team"] for row in named_teams}
+    scoped = [(task, row) for task, row in zip(tasks, data["timetable"]) if not team_names or task.team in team_names]
+    named = [
+        (task, row) for task, row in scoped
+        if any(_matches_label(question, label) for label in [task.title, task.code] if label)
+    ]
+    if not named and _contains(question, "what time", "when", "due", "कब"):
+        named = [
+            (task, row) for task, row in scoped
+            if any(_matches_label(question, alias) for alias in task.aliases if isinstance(alias, str) and alias)
+        ]
+    answer = _task_timing(*named[0], question) if len(named) == 1 else _times_summary(data)
+    return _result(answer, mode, "Event timetable", "timetable", rows=[row for _, row in (named or scoped)])
+
+
 def _scenario(question, data, event, tasks, forecast, mode):
     milestone = services.primary_milestone(tasks)
     if milestone is None or milestone.state == State.DONE:
@@ -440,9 +476,7 @@ def _operations_answer(question, data, event, tasks, forecast, report, mode):
             mode, "Handoff waiting by team", "bar", metric="wait", series=series,
         )
     if report == "timetable":
-        selected = {row["team"] for row in named_teams}
-        rows = [row for row in data["timetable"] if not selected or row["team"] in selected]
-        return _result(_times_summary(data), mode, "Event timetable", "timetable", rows=rows)
+        return _timetable_answer(question, data, tasks, named_teams, mode)
     if report == "bottleneck":
         item = data["bottleneck"]
         if item is None:
@@ -458,9 +492,16 @@ def _operations_answer(question, data, event, tasks, forecast, report, mode):
             timing = f" {milestone['title']} has no usable forecast."
         else:
             timing = f" {_times_summary(data)}"
+        selected_ids = {item["task_id"]}
+        milestone_task = services.primary_milestone(tasks)
+        if milestone_task:
+            path_ids = {task.pk for task in _milestone_path(milestone_task, forecast)}
+            if item["task_id"] in path_ids:
+                selected_ids = path_ids
+        rows = [row for task, row in zip(tasks, data["timetable"]) if task.pk in selected_ids]
         return _result(
             f"{item['title']} is the current timing dependency. {item['reason'].rstrip('.')}.{detail}{timing}",
-            mode, "Current bottleneck", bottleneck=item,
+            mode, "Current bottleneck", "timetable", rows=rows, bottleneck=item,
         )
     if report == "scenario":
         return _scenario(question, data, event, tasks, forecast, mode)
@@ -487,5 +528,7 @@ def answer_insights(actor, event_id, text, *, local_only=False, report_hint=None
             result["insight"]["next_check_in"] = (data["milestone"] or {}).get("next_check_in")
         return result
     result = _operations_answer(question.casefold(), data, event, tasks, forecast, report, mode)
-    result["insight"].update(event_clock=data["event"]["clock"], event_revision=data["event"]["revision"])
+    result["insight"].update(
+        report=report, event_clock=data["event"]["clock"], event_revision=data["event"]["revision"],
+    )
     return result

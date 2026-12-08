@@ -22,7 +22,8 @@ def populate_wedding(event, users):
 
     transport = create("TR-01", "Transport handover", "Transport", "worker", 1040, 1070, 30,
                        aliases=["transport", "couple arrival", "pickup", "gaadi"], state=Task.State.IN_PROGRESS,
-                       assigned_at=1030, actual_start=1040, progress_at=1060, progress=65, acknowledged_at=1035)
+                       assigned_at=1030, actual_start=1040, progress_at=1060, progress=65, acknowledged_at=1035,
+                       allow_client_checkin=True)
     portraits = create("PH-01", "Couple portraits", "Photography", "lead", 1070, 1080, 10,
                        aliases=["portraits", "photos", "couple shots"], assigned_at=1061)
     sound = create("AV-01", "Sound check", "Production", "manager", 1045, 1060, 15,
