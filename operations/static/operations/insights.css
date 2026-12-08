@@ -130,6 +130,20 @@
 }
 .insight-recovery dt { color: var(--muted); font-size: .75rem; }
 .insight-recovery dd { margin: .12rem 0 0; font-size: 1.21rem; font-weight: 690; font-variant-numeric: tabular-nums; }
+.insight-facts { grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); }
+.insight-budget { margin: 0; padding: .66rem .73rem; border: 1px solid var(--faint); border-radius: .45rem; }
+.insight-budget figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .18rem .7rem; font-size: .84rem; }
+.insight-budget figcaption span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.insight-budget-track { display: flex; height: 1rem; margin: .55rem 0 .64rem; overflow: hidden; border-radius: .24rem; }
+.insight-budget-track span { width: var(--share); }
+.budget-paid { background: #226047; }
+.budget-unpaid { background: #c18c4b; }
+.budget-uncommitted { background: #d5e4d7; }
+.insight-budget-values { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr)); gap: .34rem .55rem; margin: 0; }
+.insight-budget-values dt { display: flex; align-items: baseline; gap: .32rem; color: var(--muted); font-size: .75rem; }
+.insight-budget-values dt span { flex: 0 0 .54rem; height: .54rem; border-radius: .12rem; }
+.insight-budget-values dd { margin: .12rem 0 0 .86rem; font-size: .9rem; font-weight: 690; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.assistant-report .card-header { flex-wrap: wrap; }
 .insight-warning { display: flex; gap: .5rem; align-items: center; color: var(--red); font-size: .84rem; }
 .journal-entries { display: grid; list-style: none; margin: 0; padding: 0; }
 .journal-filters { margin-bottom: .68rem; }

@@ -26,18 +26,18 @@ export class VoiceAssistant {
         return Boolean(session && this.current === session);
     }
 
-    start() {
+    start(greeting = this.greeting) {
         if (this.current) return this.panel.querySelector("h2").focus();
         const session = { topic: "", stage: "greeting", micMuted: false, soundMuted: false, speechVersion: 0 };
         this.current = session;
         this.transcript.replaceChildren();
         this.panel.hidden = false;
-        this.addMessage("Assistant", this.greeting.text);
+        this.addMessage("Assistant", greeting.text);
         this.setState("greeting", "Playing the greeting…");
         this.onChange();
         this.panel.querySelector("h2").focus();
         // Keep the first play() in the button's activation when possible.
-        void this.say(session, this.greeting);
+        void this.say(session, greeting);
     }
 
     stop() {

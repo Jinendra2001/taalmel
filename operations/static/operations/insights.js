@@ -162,23 +162,54 @@ function analyticsSummary(data, helpers) {
         ${card("Timetable", timetable(data.timetable, helpers), "All times are in IST. Forecasts reflect recorded dependencies and estimates.")}`;
 }
 
-function insightReport(report, data, helpers) {
+function budgetComposition(split) {
+    if (!split) return "";
+    const { approved, committed, paid, committed_unpaid, uncommitted } = split;
+    const amounts = [approved, committed, paid, committed_unpaid, uncommitted];
+    if (!amounts.every(value => Number.isSafeInteger(value) && value >= 0)
+        || approved === 0 || paid + committed_unpaid !== committed || committed + uncommitted !== approved) return "";
+
+    const money = new Intl.NumberFormat("en-IN", {
+        style: "currency", currency: "INR", maximumFractionDigits: 0,
+    });
+    const segments = [
+        ["paid", "Paid", paid],
+        ["unpaid", "Committed, unpaid", committed_unpaid],
+        ["uncommitted", "Uncommitted", uncommitted],
+    ];
+    return `<figure class="insight-budget" aria-label="Approved budget split">
+        <figcaption><strong>Approved budget split</strong><span>${money.format(approved)} total</span></figcaption>
+        <div class="insight-budget-track" aria-hidden="true">${segments.filter(([, , amount]) => amount > 0)
+            .map(([kind, , amount]) => `<span class="budget-${kind}" style="--share:${amount / approved * 100}%"></span>`).join("")}</div>
+        <dl class="insight-budget-values">${segments.map(([kind, label, amount]) => `<div>
+            <dt><span class="budget-${kind}" aria-hidden="true"></span>${label}</dt>
+            <dd>${money.format(amount)}</dd></div>`).join("")}</dl>
+    </figure>`;
+}
+
+export function insightReport(report, data, helpers, { read = "read-insight", dismiss = "" } = {}) {
     const { esc, card, clock, button } = helpers;
     const { answer, detail, asOf, question } = report;
     const published = data?.scope === "published";
     const explanation = detail.mode === "ai" ? "AI matched the question · Calculated from event data" : "Built-in analysis · Event data";
     const recovery = detail.scenario;
+    const facts = Array.isArray(detail.facts) ? detail.facts : [];
+    const controls = `<div class="inline-actions">${button("Read aloud", read)}
+        ${dismiss ? button("Dismiss", dismiss) : ""}</div>`;
     return card(detail.title ?? "Answer", `<div class="insight-answer">
         ${question ? `<p class="insight-question">“${esc(question)}”</p>` : ""}
         <p class="insight-answer-text" lang="${esc(report.answerLanguage)}">${esc(answer)}</p>
         ${detail.view === "bar" && !published ? bars(detail.series, helpers, detail.metric === "wait") : ""}
         ${detail.view === "timetable" ? timetable(detail.rows, helpers, published) : ""}
+        ${facts.length && !published ? `<dl class="insight-recovery insight-facts">${facts.map(fact =>
+            `<div><dt>${esc(fact.label)}</dt><dd>${esc(fact.value)}</dd></div>`).join("")}</dl>` : ""}
+        ${!published ? budgetComposition(detail.budget_split) : ""}
         ${published && detail.requests ? requestList(detail.requests, helpers) : ""}
         ${recovery && !published ? `<dl class="insight-recovery"><div><dt>Current forecast</dt><dd>${esc(clock(recovery.baseline))}</dd></div>
             <div><dt>With this change</dt><dd>${esc(clock(recovery.forecast))}</dd></div>
             <div><dt>Potential recovery</dt><dd>${esc(recovery.recovery_minutes)} min</dd></div></dl>
             <p class="section-note">What-if preview · ${esc(recovery.action)} The live schedule is unchanged.</p>` : ""}
-    </div>`, `${explanation}${asOf ? ` · Event clock ${asOf} IST` : ""}`, button("Read aloud", "read-insight"));
+    </div>`, `${explanation}${asOf ? ` · Event clock ${asOf} IST` : ""}`, controls);
 }
 
 export function analyticsMarkup(state, helpers, { ask, role }) {

@@ -1,6 +1,6 @@
 import { BrowserRecorder, clipFilename, microphoneAvailability } from "./media.js";
 import { VoiceAssistant } from "./assistant.js";
-import { analyticsMarkup, journalMarkup } from "./insights.js";
+import { analyticsMarkup, insightReport, journalMarkup } from "./insights.js";
 
 const byId = id => document.getElementById(id);
 const dashboard = byId("dashboard");
@@ -37,6 +37,7 @@ const intentLabels = {
     update: "Update task", progress: "Report progress", eta: "Change finish estimate", correct_eta: "Correct estimate",
     block: "Report blocker", clear_block: "Clear blocker", assign: "Assign task", help: "Request help",
     client_request: "Send change request", request: "Send change request", what_if: "Preview a schedule change",
+    request_driver_checkin: "Request driver check-in", reply_driver_checkin: "Share arrival estimate",
 };
 const pageParams = new URLSearchParams(window.location.search);
 const linkedEvent = pageParams.get("event_id");
@@ -59,6 +60,7 @@ let activeVoiceProposal;
 let updating = false;
 let recordingContext;
 let recordingAssistant;
+let selectedCheckin;
 let replaying = false;
 const offlineActions = new Set(["ack", "start", "done", "update", "block", "clear_block"]);
 const queuePrefix = "taalmel-pending:";
@@ -161,6 +163,7 @@ function saveViewLink() {
 
 function resetVoiceContext() {
     voiceContextVersion += 1;
+    selectedCheckin = null;
     assistant.stop();
     recorder.cancel();
     haltPlayback();
@@ -543,9 +546,54 @@ function dashboardMarkup(data) {
     return forecastCard(data) + metrics(data) + order.map(section => sections[section]).join("");
 }
 
+function activeCheckin(data = actionState.snapshot) {
+    return list(data?.driver_checkins).find(row => row.id === selectedCheckin && row.status === "pending");
+}
+
+function checkinTime(value) {
+    const date = new Date(value ?? "");
+    if (!Number.isFinite(date.getTime())) return "";
+    return new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit",
+    }).format(date);
+}
+
+function driverCheckins(data) {
+    if (!["worker", "client"].includes(data.role)) return "";
+    const worker = data.role === "worker";
+    const rows = list(data.driver_checkins).filter(row => !worker || row.status === "pending");
+    if (!rows.length) {
+        return worker ? "" : card("Driver check-in", empty("To request a fresh arrival estimate, say “Ask the driver for an updated arrival time” in Voice Assistant."));
+    }
+    const items = rows.map(item => {
+        const selected = worker && item.id === selectedCheckin;
+        const answered = item.status === "answered";
+        const time = checkinTime(answered ? item.answered_at : item.requested_at);
+        const description = selected ? "Say or type when transport will arrive." : worker
+            ? "A client asked for a fresh transport arrival estimate." : answered
+                ? "The driver shared this estimate." : "Waiting for the driver to confirm an estimate.";
+        return `<div class="list-row"><div class="list-copy"><strong>${answered ? `Estimated arrival ${esc(item.estimated_arrival)} IST`
+            : selected ? "Replying to this check-in" : worker ? "Arrival estimate needed" : "Driver check-in requested"}</strong>
+            <p>${description}${time ? ` · ${answered ? "Shared" : "Requested"} ${esc(time)} IST` : ""}</p></div>
+            ${worker && trialRemaining !== 0 ? button(selected ? "Exit check-in" : "Respond", selected ? "leave-checkin" : "respond-checkin", item.id) : ""}
+            ${!worker ? `<span class="tone-chip ${answered ? "good" : "warn"}">${answered ? "Answered" : "Awaiting driver"}</span>` : ""}</div>`;
+    }).join("");
+    return card(worker ? "Driver check-ins" : "Driver check-in",
+        `<div class="compact-list" role="status">${items}</div>`);
+}
+
+function assistantReportMarkup(data) {
+    if (!assistant.current?.report) return "";
+    const scope = data.role === "client" ? "published" : "operations";
+    const helpers = { esc, list, chip, clock, card, empty, button };
+    const body = insightReport(assistant.current.report, { scope }, helpers,
+        { read: "read-assistant-report", dismiss: "dismiss-assistant-report" });
+    return `<div class="insight-answer-live assistant-report" aria-label="Voice Assistant report" aria-live="polite">${body}</div>`;
+}
+
 function renderDashboard(data) {
     if (!data) return;
-    const markup = dashboardMarkup(data);
+    const markup = assistantReportMarkup(data) + driverCheckins(data) + dashboardMarkup(data);
     if (markup === lastDashboardMarkup) return;
     const focused = document.activeElement;
     const activeAction = dashboard.contains(focused) ? focused.dataset.action : null;
@@ -583,7 +631,8 @@ function preference(data) {
 function renderVoiceContext(data) {
     const ask = askingInsights();
     const active = Boolean(assistant.current);
-    const hidden = !active && (actionState.view === "input-log" || (actionState.view === "analytics" && !ask));
+    const checkin = activeCheckin(data);
+    const hidden = !active && !checkin && (actionState.view === "input-log" || (actionState.view === "analytics" && !ask));
     const current = taskSelect.value;
     const tasks = list(data.tasks);
     if (![...taskSelect.options].slice(1).every((option, index) => option.value === String(tasks[index]?.id))
@@ -592,7 +641,7 @@ function renderVoiceContext(data) {
             `<option value="${esc(task.id)}">${esc(task.title)}</option>`).join("");
         if ([...taskSelect.options].some(option => option.value === current)) taskSelect.value = current;
     }
-    byId("voice-task-field").hidden = active || ask || data.role === "client" || !tasks.length;
+    byId("voice-task-field").hidden = active || Boolean(checkin) || ask || data.role === "client" || !tasks.length;
     const example = ask ? ""
         : data.role === "worker" ? "Gaadi late hai. Couple shaam 6:10 tak lobby pahunch jayega."
         : data.role === "client" ? "Stage ka design alag hai."
@@ -602,17 +651,18 @@ function renderVoiceContext(data) {
     byId("voice-copy").textContent = ask ? "Speak or type a question about this event."
         : data.role === "client" ? "Your planner reviews each request." : "Ask what’s next or report a change.";
     byId("voice-copy").hidden = active;
-    byId("voice-entry-label").textContent = active ? "Message" : ask ? "Your question" : "Type an update or question";
+    byId("voice-entry-label").textContent = checkin ? "Arrival estimate"
+        : active ? "Message" : ask ? "Your question" : "Type an update or question";
     byId("voice-example").textContent = `Try “${example}”`;
     byId("voice-example").dataset.example = example;
     byId("voice-example").hidden = !example;
-    textEntry.placeholder = ask ? data.role === "client" ? "When is the next check-in?" : "Which tasks are holding up the milestone?"
+    textEntry.placeholder = checkin ? "We’ll arrive at 18:10." : ask ? data.role === "client" ? "When is the next check-in?" : "Which tasks are holding up the milestone?"
         : data.role === "client" ? "What would you like changed?" : "What changed, or what do you need to know?";
     voicePanel.hidden = hidden;
     voicePanel.parentElement.classList.toggle("voice-hidden", hidden);
     voicePanel.parentElement.classList.toggle("insight-asking", ask);
     voicePanel.parentElement.classList.toggle("assistant-active", active);
-    voicePanel.parentElement.classList.toggle("assistant-details", Boolean(assistant.current?.showingDetails));
+    voicePanel.parentElement.classList.toggle("assistant-details", Boolean(assistant.current?.showingDetails || assistant.current?.report));
     byId("assistant-entry")?.setAttribute("aria-expanded", String(active));
     setRecordControl(recorder.state);
     if (!actionState.submitting && recorder.state === "idle") {
@@ -683,6 +733,8 @@ function setRecordControl(state) {
 
 function currentVoiceContext(session = null) {
     const context = { event_id: availableEventId(), task_id: taskSelect.value || null, language: "auto" };
+    const checkin = activeCheckin();
+    if (checkin) Object.assign(context, { checkin_id: checkin.id, task_id: checkin.task_id });
     if (session) {
         return { ...context, assistant: "1", assistant_role: actionState.snapshot?.role, assistant_context: session.topic || null };
     }
@@ -704,7 +756,10 @@ function describeDraft(proposal) {
     const task = list(actionState.snapshot?.tasks).find(item => item.id === Number(proposal.task_id));
     const action = intentLabels[proposal.intent ?? proposal.action] ?? "Review change";
     const lines = [action + (task ? ` for ${task.title}` : "")];
-    if (proposal.eta) lines.push(`Estimated finish ${proposal.eta} IST`);
+    if (proposal.eta) {
+        const label = (proposal.intent ?? proposal.action) === "reply_driver_checkin" ? "Estimated arrival" : "Estimated finish";
+        lines.push(`${label} ${proposal.eta} IST`);
+    }
     if (proposal.progress != null && proposal.progress !== "") lines.push(`Progress ${proposal.progress} percent`);
     if (proposal.assignee) {
         const member = list(actionState.snapshot?.members).find(person => person.username === proposal.assignee);
@@ -764,28 +819,36 @@ function proposalReview(response, fromVoice, session) {
     const task = list(actionState.snapshot?.tasks).find(item => item.id === Number(proposal.task_id));
     const proposalId = response.proposal_id ?? proposal.id;
     const intent = proposal.intent ?? proposal.action;
+    const requestsCheckin = intent === "request_driver_checkin";
+    const answersCheckin = intent === "reply_driver_checkin";
     const reply = readback(response, describeDraft(proposal));
     const fields = [];
     if (response.transcript) {
         fields.push(`<p class="section-note"><strong>Heard</strong> “${esc(response.transcript)}”</p>`);
     }
     if (response.readback?.text) fields.push(`<p lang="${displayLanguage(reply.text)}">${esc(reply.text)}</p>`);
-    if (proposal.eta || ["eta", "correct_eta"].includes(intent)) {
-        fields.push(textField("Expected finish (IST)", "eta", proposal.eta || "", { type: "time", required: true }));
+    if (proposal.eta || answersCheckin || ["eta", "correct_eta"].includes(intent)) {
+        fields.push(textField(answersCheckin ? "Estimated arrival (IST)" : "Expected finish (IST)", "eta",
+            proposal.eta || "", { type: "time", required: true }));
     }
     if (intent === "progress") {
         fields.push(textField("Progress (%)", "progress", proposal.progress ?? "", { type: "number", min: 0, max: 99 }));
     }
     if (intent === "assign") fields.push(memberField(task, proposal.assignee));
     const requiredNote = ["block", "help", "client_request", "request"].includes(intent);
-    fields.push(textField(requiredNote ? "Details" : "Note", "note", proposal.note ?? "",
-        { multiline: true, required: requiredNote, max: ["client_request", "request"].includes(intent) ? 400 : 240 }));
+    if (!requestsCheckin && !answersCheckin) {
+        fields.push(textField(requiredNote ? "Details" : "Note", "note", proposal.note ?? "",
+            { multiline: true, required: requiredNote, max: ["client_request", "request"].includes(intent) ? 400 : 240 }));
+    }
     fields.push(`<button class="action-link" type="button" data-action="read-draft">Read draft aloud</button>`);
     openDialog({
         heading: intentLabels[intent] ?? "Review update",
-        description: task ? `${task.title} · Check the details before saving.` : "Check the details before saving.",
+        description: requestsCheckin ? "Send an in-app request to the worker assigned to transport."
+            : answersCheckin ? "Only the client who asked will see this estimate."
+            : task ? `${task.title} · Check the details before saving.` : "Check the details before saving.",
         fields: fields.join(""),
-        label: ["client_request", "request"].includes(intent) ? "Send request" : "Confirm update",
+        label: requestsCheckin ? "Send check-in" : answersCheckin ? "Share estimate"
+            : ["client_request", "request"].includes(intent) ? "Send request" : "Confirm update",
         submit: async values => {
             const result = await api("/api/confirm/", { ...values, proposal_id: proposalId });
             return () => {
@@ -825,11 +888,31 @@ function showAssistantView(directive) {
     heading.focus();
 }
 
+function assistantReport(result, reply) {
+    const detail = result.insight;
+    const role = actionState.snapshot.role;
+    if (!detail || !["client", "owner", "manager"].includes(role)) return null;
+    if (!["summary", "bar", "timetable"].includes(detail.view) || result.assistant?.display === "speech") return null;
+    const ownRequests = detail.view === "summary" && Array.isArray(detail.requests);
+    if (role === "client" && detail.view !== "timetable" && !ownRequests) return null;
+    if (result.assistant?.display !== "report" && detail.view === "summary"
+        && !detail.scenario && !list(detail.facts).length) return null;
+    return {
+        detail, answer: reply.text, answerLanguage: displayLanguage(reply.text), reply,
+        question: result.transcript, asOf: detail.event_clock,
+    };
+}
+
 function receiveUpdate(result, fromVoice, session) {
     applyResponse(result);
-    if (session) showAssistantView(result.assistant);
     let reply = readback(result, result.answer ?? result.clarification);
-    if (result.insight && askingInsights()) {
+    if (session) {
+        session.report = assistantReport(result, reply);
+        showAssistantView(result.assistant);
+        renderDashboard(actionState.snapshot);
+        renderVoiceContext(actionState.snapshot);
+    }
+    if (result.insight && !session && askingInsights()) {
         insights.report = {
             detail: result.insight,
             answer: reply.text,
@@ -959,7 +1042,9 @@ const assistant = new VoiceAssistant({
         return microphoneAvailability();
     },
     onChange() {
-        if (actionState.snapshot) renderVoiceContext(actionState.snapshot);
+        if (!actionState.snapshot) return;
+        renderDashboard(actionState.snapshot);
+        renderVoiceContext(actionState.snapshot);
     },
 });
 
@@ -1297,6 +1382,24 @@ const actionHandlers = {
         if (!assistant.current && recorder.state !== "idle") recorder.cancel();
         assistant.start();
     },
+    "respond-checkin": (id, data) => {
+        if (data.role !== "worker" || actionState.submitting || trialRemaining === 0) return;
+        const checkin = list(data.driver_checkins).find(row => String(row.id) === id && row.status === "pending");
+        if (!checkin) return;
+        assistant.stop();
+        recorder.cancel();
+        selectedCheckin = checkin.id;
+        taskSelect.value = String(checkin.task_id);
+        assistant.start({ text: "A client asked for a fresh arrival estimate. When will transport arrive?", language: "en-IN" });
+        if (!hasVoiceRecognition() || microphoneAvailability()) textEntry.focus();
+    },
+    "leave-checkin": (_, data) => {
+        selectedCheckin = null;
+        taskSelect.value = "";
+        if (assistant.current) assistant.stop();
+        renderDashboard(data);
+        renderVoiceContext(data);
+    },
     "read-reply": () => {
         assistant.pauseMicrophone();
         return speak(actionState.reply);
@@ -1304,6 +1407,16 @@ const actionHandlers = {
     "read-insight": () => {
         assistant.pauseMicrophone();
         return speak(insights.report?.reply);
+    },
+    "read-assistant-report": () => {
+        assistant.pauseMicrophone();
+        return speak(assistant.current?.report?.reply);
+    },
+    "dismiss-assistant-report": (_, data) => {
+        if (!assistant.current) return;
+        assistant.current.report = null;
+        renderDashboard(data);
+        renderVoiceContext(data);
     },
     "insight-mode": (id, data) => {
         if (!data || actionState.view !== "analytics" || insights.ask === (id === "ask")) return;
