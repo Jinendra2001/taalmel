@@ -41,6 +41,60 @@ AI can interpret intent, resolve references such as “the driver” and remembe
 
 Voice recognition and speech quality matter for the same reason. Use Sarvam to detect and respond to natural Indian-language speech and mixed phrases. Test it with actual workers, venue noise and weak network conditions, including the switch to text or a repeat request. The default path should not require choosing a language. Keep what the user said and what was heard visible for corrections. Save the language and the source, and provide visible controls to stop recording or playback.
 
+## From voice or text to an answer or action
+
+```mermaid
+flowchart TD
+    A["Front end<br/>One conversation with mic, typing, captions and replay"]
+    A --> C["Django backend<br/>Checks sign-in, selected event and role"]
+    C -->|Voice| B["Sarvam transcribes and detects language"]
+    C -->|Typed message| D
+    B --> D["Save the turn<br/>Who, when, event, language and transcript"]
+    D --> E["Assistant understands the request<br/>Chooses an approved tool and its inputs"]
+    E --> F["Server checks the tool request<br/>Applies the person's permissions"]
+    F -->|Read| G["Fetch permitted facts or notes from PostgreSQL<br/>For example, get the driver's latest ETA"]
+    F -->|Change something| H["Draft the action and read it back<br/>For example, request a driver check-in"]
+    H -->|User confirms by voice or tap| I["Save the approved change and its history<br/>Refresh affected tasks, people or milestones"]
+    H -->|User corrects the draft| E
+    G --> J["Compose an answer from the returned facts"]
+    I --> J
+    J --> K["Sarvam speaks the reply"]
+    J --> L["Choose and render a visual if helpful"]
+    K --> M["Same conversation<br/>Hear the answer and continue talking"]
+    L --> M
+```
+
+Voice and text lead to the same conversation. A worker can ask in their usual language and keep working while Taalmel answers. On a phone, the conversation should be the first thing the worker sees. Assignments, handoffs and analytics should be within a scroll or a spoken “Show me.” On a laptop, the wider screen can keep operational context visible beside the conversation.
+
+The tool call happens in the backend. For “When will the driver arrive?”, the assistant selects the ETA tool and identifies the transport task. Django verifies access to that event and task, and the tool returns the available estimate, source and update time. When no permitted estimate is available, Taalmel can offer to ask the assigned driver. That action creates a draft. Confirmation sends the request and records what happened. The diagram describes the intended interaction, including voice confirmation as a product goal. See the product log for the confirmation methods and flows verified in the prototype.
+
+`select_display` decides how much the screen can help. One ETA usually needs a spoken sentence. “Show me” can open a card for the same ETA, a blocked handoff can open a timetable, and a budget breakdown can open a proportional chart. `render_display` validates the chosen format and draws it from the same permitted facts used in the reply. It includes units and an update time, and can use a table if the figures do not form a meaningful chart.
+
+## Where PostgreSQL and pgvector fit
+
+```mermaid
+flowchart TD
+    A["Driver says<br/>I expect to arrive at 18:10. The access road is blocked."]
+    A --> B["Taalmel records the input<br/>Event, speaker, timestamp and original wording"]
+    B --> C["Driver reviews and confirms the ETA"]
+    C --> D[("PostgreSQL<br/>Confirmed ETA is 18:10 in the task record")]
+    B --> E[("Same PostgreSQL database<br/>Source note and who may see it")]
+    E --> F["Start with keyword search and event vocabulary"]
+    E -.->|Add if it improves multilingual search| G[("Optional pgvector in PostgreSQL<br/>A searchable numerical representation of each eligible note")]
+    H["When will the driver arrive?"] --> I["Read the exact ETA the viewer is allowed to see"]
+    D --> I
+    J["Why couldn't the car get in?"] --> K["Search only notes this person can access<br/>Match wording such as access road blocked"]
+    F --> K
+    G -.-> K
+    K --> L["Fetch the original note and timestamp<br/>Attribute the reason to the driver's report"]
+    I --> M["Answer with the permitted facts"]
+    L --> M
+```
+
+PostgreSQL keeps the exact task fields, event permissions and source records. An arrival question reads the confirmed ETA or the permitted client publication. A question about why the arrival was delayed can look up what someone reported. It returns the original note and timestamp so Taalmel can say “The driver reported the access road was blocked” and preserve the distinction between a report and verified conditions.
+
+First try keyword search, event vocabulary and multilingual aliases. Test examples such as “Why couldn’t the car get in?” against the note “The access road is blocked,” using English, Hindi, Hinglish and transliterated variants. If tests show a meaningful improvement, pgvector can find notes with similar meaning in the same PostgreSQL database. Search within the viewer’s approved event and records, attach results to their original note, and remove the searchable copy when the source expires. The assistant still reads timing, financial and permission data from the exact records. [PostgreSQL text search](https://www.postgresql.org/docs/current/textsearch.html) · [pgvector](https://github.com/pgvector/pgvector)
+
 ## Questions to carry into the next session
 
 - Which handoffs and status fields warrant a timed check-in? Decide based on impact, whether there is an assigned person, reply burden and how soon another team has to act. A missed or conflicting update should be visible to a lead.
